@@ -5,8 +5,10 @@ Application entry point.
     FilePicker.exe --check           print where the engine is and exit (diagnostics)
 """
 
+import os
 import subprocess
 import sys
+from pathlib import Path
 
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication
@@ -76,7 +78,36 @@ def check():
         _say(f"reports: missing Qt module ({e})")
         return 4
     _say("reports:  ok")
-    return 0
+    return _check_window()
+
+
+def _check_window():
+    """
+    Build the real main window off-screen and draw it. A trimmed bundle that is missing a Qt plugin or library
+    (SVG icons, fonts, widgets...) fails here, at packaging time, instead of on a customer's computer.
+    """
+    import tempfile
+
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    try:
+        app = QApplication(sys.argv[:1])
+        app.setWindowIcon(QIcon(str(app_dir() / "assets" / "icon.png")))
+        with tempfile.TemporaryDirectory() as d:
+            store = Store(Path(d))
+            theme.apply(app, "light")
+            window = MainWindow(store)
+            window.resize(1100, 700)
+            window.show()
+            app.processEvents()
+            image = window.grab().toImage()
+            ok = not image.isNull() and image.width() > 0
+            window.close()
+            app.processEvents()
+    except Exception as e:  # noqa: BLE001 - any failure here means the bundle is broken
+        _say(f"window:   FAILED ({type(e).__name__}: {e})")
+        return 5
+    _say(f"window:   {'ok' if ok else 'FAILED (blank)'}")
+    return 0 if ok else 5
 
 
 def main():

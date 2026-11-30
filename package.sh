@@ -20,13 +20,11 @@ vpy="$root/.venv-build/bin/python"
 "$vpy" -m pip install --quiet --disable-pip-version-check -r "$gui/requirements.txt" pyinstaller
 
 echo "[4/5] Bundling with PyInstaller"
-# macOS gets an .app bundle (folder); Linux a single file. Exe icons are Windows-only.
-if [[ "$(uname)" == "Darwin" ]]; then mode=--onedir; else mode=--onefile; fi
-"$vpy" -m PyInstaller --noconfirm --clean "$mode" --windowed --name FilePicker \
-  --add-binary "$gui/bin/picker:bin" --add-data "$gui/assets/icon.png:assets" \
-  --paths "$gui" --exclude-module tkinter \
-  --distpath "$root/dist" --workpath "$root/build/pyinstaller" --specpath "$root/build/pyinstaller" \
-  "$gui/run_gui.py"
+# gui/FilePicker.spec holds the whole recipe, including the list of unused Qt parts that are left out to keep the
+# program small. macOS gets an .app bundle (folder); Linux a single file.
+if [[ "$(uname)" == "Darwin" ]]; then export PICKER_ONEDIR=1; else unset PICKER_ONEDIR; fi
+"$vpy" -m PyInstaller --noconfirm --clean \
+  --distpath "$root/dist" --workpath "$root/build/pyinstaller" "$gui/FilePicker.spec"
 
 echo "[5/5] Checking the result"
 if [[ "$(uname)" == "Darwin" ]]; then exe="$root/dist/FilePicker.app/Contents/MacOS/FilePicker"; else exe="$root/dist/FilePicker"; fi

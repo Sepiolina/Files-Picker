@@ -289,9 +289,11 @@ A standalone build runs on another computer without Python, Go or any dependenci
 
 By default you get a single file, which unpacks itself at start-up (a few seconds). For faster start-up use a folder build, `package.cmd -OneFolder`, which creates `dist\FilePicker\`; zip the whole folder to distribute it.
 
+**Keeping it small.** Both scripts build from `gui/FilePicker.spec`, which leaves out the parts of Qt this app never uses (Qt Quick/Qml/Pdf/Network, the software OpenGL renderer, Qt's translations and unused plugins). If you add a feature that needs one of them, remove it from the `DROP` list in that file. The build ends with `--check`, which opens the real main window off-screen, so a missing piece fails the build instead of shipping.
+
 **macOS and Linux:** run `./package.sh`. The output is `dist/FilePicker.app` on macOS and `dist/FilePicker` on Linux.
 
-**Verify a build** with `FilePicker.exe --check` (or `./dist/FilePicker --check`). It checks that the bundled engine is found and runs, that it supports `tree` and `hash` and agrees with the built-in scanner, and that the Qt modules for reports are included. The exit code is `0` when everything passes, otherwise `1` engine missing, `2` engine too old, `3` results differ, `4` a Qt module is missing.
+**Verify a build** with `FilePicker.exe --check` (or `./dist/FilePicker --check`). It checks that the bundled engine is found and runs, that it supports `tree` and `hash` and agrees with the built-in scanner, that the Qt modules for reports are included, and that the main window can be created and drawn. The exit code is `0` when everything passes, otherwise `1` engine missing, `2` engine too old, `3` results differ, `4` a Qt module is missing, `5` the window could not be created.
 
 #### Windows security warnings
 

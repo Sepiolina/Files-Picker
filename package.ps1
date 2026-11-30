@@ -62,23 +62,14 @@ if (-not (Test-Path $vpy)) {
 if ($LASTEXITCODE -ne 0) { Fail "installing PySide6 / PyInstaller failed (check your internet connection)." }
 
 # 4. Bundle -------------------------------------------------------------------
-$mode = if ($OneFolder) { "--onedir" } else { "--onefile" }
+$mode = if ($OneFolder) { "one folder" } else { "one file" }
 Step 4 "Bundling with PyInstaller ($mode)"
 $dist = Join-Path $root "dist"
 $work = Join-Path $root "build\pyinstaller"
-# Absolute paths everywhere: PyInstaller resolves relative ones against --specpath.
-$pyiArgs = @(
-    "--noconfirm", "--clean", $mode, "--windowed",
-    "--name", "FilePicker",
-    "--icon", (Join-Path $gui "assets\icon.ico"),
-    "--add-binary", "$engineExe;bin",                              # -> <bundle>\bin\picker.exe
-    "--add-data", "$(Join-Path $gui 'assets\icon.png');assets",    # -> <bundle>\assets\icon.png
-    "--paths", $gui,
-    "--exclude-module", "tkinter",
-    "--distpath", $dist, "--workpath", $work, "--specpath", $work,
-    (Join-Path $gui "run_gui.py")
-)
-& $vpy -m PyInstaller @pyiArgs
+# gui\FilePicker.spec holds the whole recipe, including the list of unused Qt parts that are left out to keep
+# the program small. It reads PICKER_ONEDIR to choose between one file and one folder.
+if ($OneFolder) { $env:PICKER_ONEDIR = "1" } else { Remove-Item Env:PICKER_ONEDIR -ErrorAction SilentlyContinue }
+& $vpy -m PyInstaller --noconfirm --clean --distpath $dist --workpath $work (Join-Path $gui "FilePicker.spec")
 if ($LASTEXITCODE -ne 0) { Fail "PyInstaller failed (see above)." }
 
 # 5. Verify -------------------------------------------------------------------
