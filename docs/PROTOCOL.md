@@ -16,7 +16,7 @@ picker <command> [--job job.json] [--format json|text] [--stdin-control]
 | Command   | What it does                                              |
 |-----------|-----------------------------------------------------------|
 | `inspect` | parse the name list only (entries / unique / duplicates)  |
-| `scan`    | find matching files; nothing is written                   |
+| `scan`    | find matching files and optionally write a CSV file list  |
 | `export`  | scan, then write the zip / tar / folder and the reports   |
 | `tree`    | list a whole folder tree: names, sizes, times (see below) |
 | `hash`    | checksum a list of files in parallel (see below)          |
@@ -58,7 +58,8 @@ picker <command> [--job job.json] [--format json|text] [--stdin-control]
     "compression": "store",            // zip: store|deflate
     "conflict": "rename"               // folder: rename|overwrite|skip
   },
-  "previewLimit": 5000                 // max file rows in the "preview" event
+  "previewLimit": 5000,                // max file rows in the "preview" event
+  "fileListPath": ""                   // scan only: optional path for the complete CSV file list
 }
 ```
 
@@ -73,7 +74,9 @@ The engine prints one JSON object per line. Every object has a `type`.
 | `list`      | the list was parsed           | `entries`, `unique`, `duplicated`, `duplicateGroups` |
 | `progress`  | about 7× per second           | `phase` (`scan` / `export`), `checked`, `matched`, `bytes`, `totalBytes`, `files`, `totalFiles` |
 | `preview`   | the scan finished             | `checked`, `matched`, `totalBytes`, `notFound`, `truncated`, `files[]`, `names[]`, `warnings[]` |
-| `done`      | success (always the last line) | `command`, `output`, `reports[]`, `exported`, `bytes`, `warnings[]`, `elapsedMs` |
+| `done`      | success (always the last line) | `command`, `output`, `reports[]`, `exported`, `bytes`, `warnings[]`, `elapsedMs`, optional `fileListError` |
+
+When `scan` receives a `fileListPath`, it writes all matches to that CSV even if the preview is truncated. The `done` event includes the CSV path in `reports` or the reason it could not be written in `fileListError`.
 | `error`     | failure (always the last line) | `message` |
 | `cancelled` | the run was cancelled (last line) | – |
 

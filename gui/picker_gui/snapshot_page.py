@@ -10,18 +10,19 @@ import threading
 from collections import namedtuple
 from datetime import datetime
 
-from PySide6.QtCore import QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFrame, QListWidget,
                                QListWidgetItem, QMenu, QMessageBox, QProgressBar, QSizePolicy, QSplitter, QStackedWidget,
-                               QStyle, QStyledItemDelegate, QVBoxLayout, QWidget)
+                               QStyle, QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget)
 
 from . import charts, fscore as F, report as R, theme
+from .delegates import PathDelegate
 from .jobs import Worker, describe
 from .models import TableModel
 from .preview import PreviewPanel, attach_preview
 from .result_table import ResultTable
-from .util import fmt_duration, fmt_int, fmt_size, open_file, reveal, scan_note
+from .util import fmt_int, fmt_size, open_file, reveal, scan_note
 from .widgets import Banner, ElidedLabel, EmptyState, Panel, PathField, Segmented, StatTile, button, hbox, label
 
 Change = namedtuple("Change", "kind rel size mtime detail")
@@ -52,9 +53,17 @@ def folder_name(root):
     return os.path.basename(root.rstrip("/\\")) or root
 
 
+def scan_summary(meta):
+    summary = meta.get("summary")
+    if summary is None:
+        return "First scan"
+    return " · ".join(f"{fmt_int(summary[k])} {title.lower()}" for k, (title, _) in KIND.items()
+                      if summary[k]) or "No changes"
+
+
 class ScanDelegate(QStyledItemDelegate):
-    """One scan in the history list: date, folder / size, and what changed since the scan before it."""
-    ROW_H = 62
+    """Folder, scan date, and changes since the preceding scan."""
+    ROW_H = 68
 
     def sizeHint(self, option, index):
         return QSize(option.rect.width(), self.ROW_H)
@@ -65,9 +74,11 @@ class ScanDelegate(QStyledItemDelegate):
         p.setRenderHint(QPainter.Antialiasing)
         r = QRectF(option.rect).adjusted(4, 3, -4, -3)
         if option.state & QStyle.State_Selected:
-            p.setPen(QPen(_color("accent"), 1.3))
+            p.setPen(QPen(_color("accent_ring"), 1))
             p.setBrush(_color("accent_soft"))
             p.drawRoundedRect(r, 9, 9)
+            p.setPen(QPen(_color("accent"), 2.5, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(r.left() + 1, r.top() + 15), QPointF(r.left() + 1, r.bottom() - 15))
         elif option.state & QStyle.State_MouseOver:
             p.setPen(Qt.NoPen)
             p.setBrush(_color("surface2"))
@@ -78,29 +89,19 @@ class ScanDelegate(QStyledItemDelegate):
         bold.setBold(True)
         p.setFont(bold)
         p.setPen(_color("text"))
-        p.drawText(QRectF(x, r.top() + 5, w, 18), Qt.AlignLeft | Qt.AlignVCenter, when(m["time"]))
+        p.drawText(QRectF(x, r.top() + 6, w, 18), Qt.AlignLeft | Qt.AlignVCenter,
+                   QFontMetrics(bold).elidedText(folder_name(m["root"]), Qt.ElideRight, int(w)))
         small = QFont(option.font)
         small.setPixelSize(12)
         p.setFont(small)
         p.setPen(_color("muted"))
-        info = f"{folder_name(m['root'])}  ·  {fmt_int(m['files'])} files  ·  {fmt_size(m['bytes'])}"
-        p.drawText(QRectF(x, r.top() + 23, w, 16), Qt.AlignLeft | Qt.AlignVCenter,
+        info = f"{when_short(m['time'])}  ·  {fmt_int(m['files'])} files  ·  {fmt_size(m['bytes'])}"
+        p.drawText(QRectF(x, r.top() + 25, w, 16), Qt.AlignLeft | Qt.AlignVCenter,
                    QFontMetrics(small).elidedText(info, Qt.ElideRight, int(w)))
-        s = m.get("summary")
-        if s is None:
-            parts = [("First scan", "faint")]
-        else:
-            parts = [(f"+{s['added']}", "success")] * bool(s["added"]) + [(f"−{s['removed']}", "danger")] * bool(s["removed"]) \
-                + [(f"~{s['modified']}", "warn")] * bool(s["modified"]) + [(f"↔{s['moved']}", "#8B5CF6")] * bool(s["moved"])
-            parts = parts or [("No changes", "success")]
-        small.setBold(True)
-        p.setFont(small)
-        fm = QFontMetrics(small)
-        cx = x
-        for text, color in parts:
-            p.setPen(_color(color))
-            p.drawText(QRectF(cx, r.top() + 39, w, 16), Qt.AlignLeft | Qt.AlignVCenter, text)
-            cx += fm.horizontalAdvance(text) + 12
+        if any((m.get("summary") or {}).get(k) for k in KIND):
+            p.setPen(_color("text"))
+        p.drawText(QRectF(x, r.top() + 41, w, 16), Qt.AlignLeft | Qt.AlignVCenter,
+                   QFontMetrics(small).elidedText(scan_summary(m), Qt.ElideRight, int(w)))
         p.restore()
 
 
@@ -126,6 +127,22 @@ class ChangeModel(TableModel):
 
     def is_numeric(self, c):
         return c == 2
+
+
+class ChangePathDelegate(PathDelegate):
+    def paint(self, painter, option, index):
+        if index.siblingAtColumn(0).data() != KIND["moved"][0]:
+            return super().paint(painter, option, index)
+
+        old, _, new = index.data().partition("  →  ")
+        old_folder, _, old_name = old.rpartition("/")
+        new_folder, _, new_name = new.rpartition("/")
+        move = (f"{new_name}   {old_folder or '.'} → {new_folder or '.'}" if old_name == new_name
+                else f"{old_name} → {new_name}")
+        styled = QStyleOptionViewItem(option)
+        self.initStyleOption(styled, index)
+        styled.text = move
+        styled.widget.style().drawControl(QStyle.CE_ItemViewItem, styled, painter, styled.widget)
 
 
 MAX_ROWS = 50_000   # rows loaded into the table; the counts and the CSV exports always cover every change
@@ -223,6 +240,7 @@ class SnapshotPage(QWidget):
         self.folder_filter.activated.connect(lambda _: self.refresh())
         self.history_count = label("", "Hint")
         self.list = QListWidget()
+        self.list.setAccessibleName("Scan history")
         self.list.setItemDelegate(ScanDelegate(self.list))
         self.list.setMouseTracking(True)
         self.list.setSelectionMode(QAbstractItemView.SingleSelection)
@@ -254,39 +272,47 @@ class SnapshotPage(QWidget):
         sl.addWidget(hist_card, 1)
 
         # ================= right pane: what changed =================
-        self.d_title = label("", "H2")
+        self.d_title = ElidedLabel("", Qt.ElideRight, "H2")
         self.d_path = ElidedLabel("", Qt.ElideMiddle, "Hint")
         self.d_stats = ElidedLabel("", Qt.ElideRight, "Hint")
+        self.d_title.setTextFormat(Qt.PlainText)
+        self.d_path.setTextFormat(Qt.PlainText)
         self.again_btn = button("Scan again", "refresh", "Primary",
                                 tooltip="Scan this folder now and compare with the previous scan")
         self.reveal_btn = button("Open folder", "folder")
-        self.delete_btn = button("Delete", "trash", "Danger", tooltip="Delete this scan (your files are not touched)")
+        self.delete_btn = button("", "trash", tooltip="Delete this scan")
+        self.delete_btn.setAccessibleName("Delete this scan")
+        self.delete_btn.setFixedWidth(42)
+        self.file_list_btn = button("Export file list", "download", tooltip="Save every file in this scan as CSV")
         self.again_btn.clicked.connect(self._scan_again)
         self.reveal_btn.clicked.connect(lambda: self._sel() and reveal(self._sel()["root"]))
         self.delete_btn.clicked.connect(self._delete)
+        self.file_list_btn.clicked.connect(self._export_log)
 
         self.baseline = QComboBox()
+        self.baseline.setAccessibleName("Compare with")
         self.baseline.setMinimumWidth(190)
         self.baseline.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.baseline.activated.connect(lambda _: self._load_diff())
         self.history_btn = button("", "history", tooltip="Chart this folder's file count and size over time")
+        self.history_btn.setAccessibleName("Toggle scan history chart")
         self.history_btn.setFixedWidth(42)
         self.history_btn.setCheckable(True)
         self.history_btn.toggled.connect(lambda _: (self._draw_trend(), self.changed.emit()))
         self.report_btn = button("Report", "file-text", tooltip="Save a shareable HTML or PDF report")
         self.report_btn.clicked.connect(self._report)
-        self.export_btn = button("Export", "download", tooltip="Save as CSV")
+        self.export_btn = button("Export changes", "download", tooltip="Save changes as CSV")
         export_menu = QMenu(self.export_btn)
         export_menu.addAction("Changes shown below (CSV)", self._export_changes)
         export_menu.addAction("All changes (CSV)", self._export_all_changes)
-        export_menu.addAction("Every file in this scan (CSV)", self._export_log)
         self.export_btn.setMenu(export_menu)
 
         self.tiles = {}
         tile_row = hbox(spacing=10)
         for key in ("added", "removed", "modified", "moved"):
             t = StatTile(KIND[key][0], clickable=True)
-            t.clicked.connect(lambda k=key: self.changes.set_status(k, KIND[k][0]))
+            t.setToolTip(f"Show only {KIND[key][0].lower()} files")
+            t.clicked.connect(lambda k=key: self._filter_changes(k))
             self.tiles[key] = t
             tile_row.addWidget(t, 1)
         self.tiles["unchanged"] = StatTile("Unchanged")
@@ -302,26 +328,40 @@ class SnapshotPage(QWidget):
         self.trend_panel.lay.addWidget(self.trend)
         self.trend_panel.hide()
 
-        self.changes = ResultTable(ChangeModel(), path_cols=(1,), stretch_col=1, sort=(0, Qt.AscendingOrder),
+        self.changes = ResultTable(ChangeModel(), status_col=0, stretch_col=1, sort=(0, Qt.AscendingOrder),
                                    placeholder="Filter changes…", min_height=220)
+        self.changes.view.setItemDelegateForColumn(1, ChangePathDelegate(self.changes.view))
         self.changes.activated.connect(self._reveal_change)
         self.preview = PreviewPanel()
         self.changes_split, self.preview_btn = attach_preview(self.changes, self.preview)
         self.changes.selection_changed.connect(self._change_selected)
+        self.changes.layout().itemAt(0).layout().insertWidget(0, label("File changes", "SectionTitle"))
+        self.changes.search.setMinimumWidth(120)
+        self.changes.search.setMaximumWidth(220)
         self.note = label("", "Muted", wrap=True)
+        self.diff_empty = EmptyState("", "", "compare")
+        empty_panel = Panel()
+        empty_panel.lay.addWidget(self.diff_empty)
+        self.results = QStackedWidget()
+        self.results.addWidget(self.changes_split)
+        self.results.addWidget(empty_panel)
 
         title_box = QVBoxLayout()
         title_box.setSpacing(2)
         title_box.addWidget(self.d_title)
         title_box.addWidget(self.d_path)
         title_box.addWidget(self.d_stats)
+        scan_details = Panel(margins=(14, 10, 14, 10))
+        scan_header = hbox(title_box, self.reveal_btn, self.file_list_btn, self.again_btn, self.delete_btn)
+        scan_header.setStretch(0, 1)
+        scan_details.lay.addLayout(scan_header)
         details = QWidget()
         dl = QVBoxLayout(details)
         dl.setContentsMargins(0, 0, 0, 0)
         dl.setSpacing(12)
-        dl.addLayout(hbox(title_box, None, self.delete_btn, self.reveal_btn, self.again_btn, spacing=8))
-        dl.itemAt(0).layout().setStretch(0, 1)
-        self.preview_btn.setText("")      # icon only: the toolbar has to fit a narrow window
+        dl.addWidget(scan_details)
+        self.preview_btn.setText("")
+        self.preview_btn.setAccessibleName("Toggle file preview")
         self.preview_btn.setFixedWidth(42)
         toolbar = hbox(label("Compare with", "FieldLabel"), self.baseline, self.history_btn, self.preview_btn,
                        self.report_btn, self.export_btn, spacing=8)
@@ -330,7 +370,7 @@ class SnapshotPage(QWidget):
         dl.addLayout(tile_row)
         dl.addWidget(self.note)
         dl.addWidget(self.trend_panel)
-        dl.addWidget(self.changes_split, 1)
+        dl.addWidget(self.results, 1)
 
         self.stack = QStackedWidget()
         self.empty = EmptyState(
@@ -343,13 +383,15 @@ class SnapshotPage(QWidget):
         self._sync_empty()
 
         split = QSplitter(Qt.Horizontal)
-        split.setHandleWidth(10)
+        split.setObjectName("SnapshotSplit")
+        split.setStyleSheet("QSplitter#SnapshotSplit::handle { background: transparent; }")
+        split.setHandleWidth(12)
         split.setChildrenCollapsible(False)
         split.addWidget(side)
         split.addWidget(self.stack)
         split.setStretchFactor(0, 0)
         split.setStretchFactor(1, 1)
-        split.setSizes([320, 840])
+        split.setSizes([328, 840])
 
         self.banner = Banner()
         lay = QVBoxLayout(self)
@@ -358,7 +400,7 @@ class SnapshotPage(QWidget):
         heading = QVBoxLayout()
         heading.setSpacing(2)
         heading.addWidget(label("Snapshots", "H1"))
-        heading.addWidget(label("Log a folder and everything below it — then scan again to see what changed.", "Muted"))
+        heading.addWidget(label("Save a folder’s file list and compare it with earlier scans.", "Muted"))
         lay.addLayout(heading)
         lay.addWidget(self.banner)
         lay.addWidget(split, 1)
@@ -427,13 +469,16 @@ class SnapshotPage(QWidget):
             item = QListWidgetItem()
             item.setData(Qt.UserRole, m)
             item.setSizeHint(QSize(0, ScanDelegate.ROW_H))
-            item.setToolTip(f"{m['root']}\n{when(m['time'], '%A %d %B %Y, %H:%M')}")
+            description = (f"{m['root']}\n{when(m['time'], '%A %d %B %Y, %H:%M')}\n"
+                           f"{fmt_int(m['files'])} files · {fmt_size(m['bytes'])}\n{scan_summary(m)}")
+            item.setToolTip(description)
+            item.setData(Qt.AccessibleTextRole, description)
             self.list.addItem(item)
         target = select_id or keep
         row = next((i for i, m in enumerate(shown) if m["id"] == target), 0 if shown else -1)
         self.list.setCurrentRow(row)
         self.list.blockSignals(False)
-        self.history_count.setText(f"{len(shown)} scan{'s' if len(shown) != 1 else ''}" if shown else "")
+        self.history_count.setText(f"{fmt_int(len(shown))} scan{'s' if len(shown) != 1 else ''}" if shown else "")
         self.history_hint.setVisible(not shown)
         self.stack.setCurrentIndex(1 if metas else 0)
         self._selected_changed()
@@ -454,22 +499,25 @@ class SnapshotPage(QWidget):
         menu = QMenu(self)
         menu.addAction("Scan again", self._scan_again)
         menu.addAction("Open folder", lambda: reveal(self._sel()["root"]))
+        menu.addAction("Export file list", self._export_log)
         menu.addSeparator()
         menu.addAction("Delete this scan", self._delete)
         menu.exec(self.list.viewport().mapToGlobal(pos))
 
     def _selected_changed(self):
         m = self._sel()
-        for b in (self.again_btn, self.reveal_btn, self.delete_btn, self.report_btn, self.export_btn):
+        for b in (self.again_btn, self.reveal_btn, self.delete_btn, self.file_list_btn):
             b.setEnabled(m is not None)
         if not m:
+            self._token += 1
             return
         self.d_title.setText(folder_name(m["root"]))
         self.reveal_btn.setEnabled(os.path.isdir(m["root"]))
         self.again_btn.setEnabled(os.path.isdir(m["root"]) and not self.is_running())
         self.d_path.setText(m["root"])
         self.d_path.setToolTip(m["root"])
-        stats = (f"{when(m['time'])}  ·  {fmt_int(m['files'])} files  ·  {fmt_size(m['bytes'])}"
+        stats = (f"{when(m['time'])}  ·  {fmt_int(m['files'])} files  ·  {fmt_int(m['dirs'])} folders"
+                 f"  ·  {fmt_size(m['bytes'])}"
                  + (f"  ·  {fmt_int(m['errors'])} unreadable skipped" if m.get("errors") else ""))
         self.d_stats.setText(stats)
         self.d_stats.setToolTip(f"Scanned {when(m['time'], '%A %d %B %Y, %H:%M')}\n{fmt_int(m['files'])} files in "
@@ -481,7 +529,7 @@ class SnapshotPage(QWidget):
         for i, x in enumerate(same):
             self.baseline.addItem(("Previous scan · " if i == 0 else "") + when_short(x["time"]), x["id"])
         if not same:
-            self.baseline.addItem("— first scan of this folder —")
+            self.baseline.addItem("No earlier scan")
         self.baseline.setEnabled(bool(same))
         self.baseline.blockSignals(False)
         self._draw_trend()
@@ -502,6 +550,12 @@ class SnapshotPage(QWidget):
 
     # ---- diff -------------------------------------------------------------------
 
+    def _filter_changes(self, kind):
+        title = KIND[kind][0]
+        self.changes.set_status(kind, title)
+        self.changes.show_all.setText(f"{title} only ×")
+        self.changes.show_all.setAccessibleName(f"Clear {title.lower()} filter")
+
     def _files_of(self, snap_id):
         with self._files_lock:
             if snap_id not in self._files:
@@ -517,21 +571,22 @@ class SnapshotPage(QWidget):
         base = self.baseline.currentData() if self.baseline.isEnabled() else None
         self._token += 1
         token = self._token
-        for k, t in self.tiles.items():
-            t.set("…")
-        if base is None:
-            self.note.setText("This is the first scan of this folder. Scan it again later and the differences will "
-                              "appear here.")
-            self.note.show()
-            self.changes.set_rows([], status_of=lambda r: r.kind)
-            self.tiles["unchanged"].set(fmt_int(m["files"]))
-            for k in ("added", "removed", "modified", "moved"):
-                self.tiles[k].set("–")
-            return
-        self.note.hide()
-
         if self.diff_worker is not None:
-            self.diff_worker.cancel()   # the previous selection's result is no longer wanted
+            self.diff_worker.cancel()
+        self._counts = {}
+        self._last_diff = None
+        self.changes.set_rows([], status_of=lambda r: r.kind)
+        self.preview.clear()
+        self.preview_btn.setEnabled(False)
+        self.export_btn.setEnabled(False)
+        self.report_btn.setEnabled(base is None)
+        self.note.hide()
+        for t in self.tiles.values():
+            t.set("–" if base is None else "…")
+        if base is None:
+            self._show_diff_status("First scan of this folder", "Scan the folder again to see what changed.")
+            return
+        self._show_diff_status("Comparing scans…", "Loading the files from both scans.")
 
         def job(cancel, progress):
             old = self._files_of(base)
@@ -544,8 +599,20 @@ class SnapshotPage(QWidget):
 
         self.diff_worker = Worker(job, self)
         self.diff_worker.done.connect(self._diff_done)
-        self.diff_worker.failed.connect(lambda msg: self.banner.show_message("danger", "Could not read the scan", msg))
+        self.diff_worker.failed.connect(lambda msg: self._diff_failed(token, msg))
         self.diff_worker.start()
+
+    def _show_diff_status(self, title, body):
+        self.diff_empty.title.setText(title)
+        self.diff_empty.body.setText(body)
+        self.results.setCurrentIndex(1)
+
+    def _diff_failed(self, token, message):
+        if token == self._token:
+            for tile in self.tiles.values():
+                tile.set("–")
+            self._show_diff_status("Could not compare these scans", "Try another scan from the history list.")
+            self.banner.show_message("danger", "Could not read the scan", message)
 
     def _diff_done(self, res):
         token, changes, rows, ids = res
@@ -557,13 +624,17 @@ class SnapshotPage(QWidget):
             self.tiles[k].set(fmt_int(len(changes[k])), None)
         self.tiles["unchanged"].set(fmt_int(changes["unchanged"]))
         self.changes.set_rows(rows, status_of=lambda r: r.kind)
+        self.report_btn.setEnabled(True)
+        self.export_btn.setEnabled(True)
+        self.preview_btn.setEnabled(bool(rows))
+        if rows:
+            self.results.setCurrentIndex(0)
+        else:
+            self._show_diff_status("No file changes", "Both scans contain the same files.")
         total = sum(self._counts.values())
         if total > len(rows):
             self.note.setText(f"Showing the first {fmt_int(len(rows))} of {fmt_int(total)} changes so the window stays "
-                              "responsive. The totals above are complete, and Export → \"All changes\" saves every one.")
-            self.note.show()
-        elif not rows:
-            self.note.setText("Nothing changed between these two scans.")
+                              "responsive. Export changes → All changes saves the complete comparison.")
             self.note.show()
 
     # ---- scanning ----------------------------------------------------------------
@@ -648,6 +719,7 @@ class SnapshotPage(QWidget):
     def _change_selected(self):
         row, m = self.changes.selected(), self._sel()
         if row is None or m is None:
+            self.preview.clear()
             return
         if row.kind == "removed":
             self.preview.clear("This file was removed — it is no longer on disk")
@@ -695,7 +767,7 @@ class SnapshotPage(QWidget):
         if not path:
             return
         try:
-            with open(path, "w", newline="", encoding="utf-8-sig") as f:
+            with open(path, "w", newline="", encoding="utf-8-sig", errors="backslashreplace") as f:
                 w = csv.writer(f)
                 w.writerow(header)
                 w.writerows(rows)

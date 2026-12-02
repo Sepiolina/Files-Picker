@@ -7,8 +7,11 @@
 package report
 
 import (
+	"context"
 	"encoding/csv"
+	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -28,23 +31,18 @@ func Counts(files []scan.File, set *names.Set) []int {
 }
 
 func Write(base string, files []scan.File, set *names.Set) ([]string, error) {
-	join := func(idx []int) string {
-		parts := make([]string, len(idx))
-		for i, n := range idx {
-			parts[i] = set.Names[n].Text
-		}
-		return strings.Join(parts, " | ")
-	}
-
 	filesPath := base + "_files.csv"
-	err := writeCSV(filesPath, []string{"relative_path", "size_bytes", "matched_names", "assigned_to"},
-		func(add func(...string)) {
-			for _, f := range files {
-				add(f.Rel, strconv.FormatInt(f.Size, 10), join(f.Matched), join(f.Assigned))
-			}
-		})
+	f, err := os.Create(filesPath)
 	if err != nil {
 		return nil, err
+	}
+	err = writeFilesCSV(context.Background(), f, files, set)
+	closeErr := f.Close()
+	if err != nil {
+		return nil, err
+	}
+	if closeErr != nil {
+		return nil, closeErr
 	}
 
 	namesPath := base + "_names.csv"
@@ -69,16 +67,73 @@ func Write(base string, files []scan.File, set *names.Set) ([]string, error) {
 	return []string{filesPath, namesPath}, nil
 }
 
+// WriteFileList saves the matches from a scan, regardless of the preview limit.
+func WriteFileList(ctx context.Context, path string, files []scan.File, set *names.Set) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".file-list-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+
+	err = writeFilesCSV(ctx, f, files, set)
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), path)
+}
+
+func writeFilesCSV(ctx context.Context, dst io.Writer, files []scan.File, set *names.Set) error {
+	join := func(idx []int) string {
+		parts := make([]string, len(idx))
+		for i, n := range idx {
+			parts[i] = set.Names[n].Text
+		}
+		return strings.Join(parts, " | ")
+	}
+	header := []string{"relative_path", "size_bytes", "matched_names", "assigned_to"}
+	return writeRows(dst, header, func(w *csv.Writer) error {
+		for _, file := range files {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if err := w.Write([]string{file.Rel, strconv.FormatInt(file.Size, 10), join(file.Matched), join(file.Assigned)}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 func writeCSV(path string, header []string, rows func(add func(...string))) error {
 	f, err := os.Create(path)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	f.WriteString("\uFEFF")
-	w := csv.NewWriter(f)
-	w.Write(header)
-	rows(func(cells ...string) { w.Write(cells) })
+	return writeRows(f, header, func(w *csv.Writer) error {
+		rows(func(cells ...string) { w.Write(cells) })
+		return nil
+	})
+}
+
+func writeRows(dst io.Writer, header []string, rows func(*csv.Writer) error) error {
+	if _, err := io.WriteString(dst, "\uFEFF"); err != nil {
+		return err
+	}
+	w := csv.NewWriter(dst)
+	if err := w.Write(header); err != nil {
+		return err
+	}
+	if err := rows(w); err != nil {
+		return err
+	}
 	w.Flush()
 	return w.Error()
 }

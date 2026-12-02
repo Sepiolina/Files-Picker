@@ -4,9 +4,11 @@ import (
 	"archive/zip"
 	"bufio"
 	"bytes"
+	"encoding/csv"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -69,6 +71,50 @@ func TestExportZipEndToEnd(t *testing.T) {
 	}
 	if _, err := os.Stat(out + ".partial"); !os.IsNotExist(err) {
 		t.Error("partial file left behind")
+	}
+}
+
+func TestScanFileListIncludesMatchesBeyondPreviewLimit(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "source")
+	if err := os.Mkdir(src, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"item_1.txt", "item_2,café.txt", "unrelated.txt"} {
+		if err := os.WriteFile(filepath.Join(src, name), []byte("hello"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out := filepath.Join(dir, "matches.csv")
+	jobJSON, err := json.Marshal(map[string]any{
+		"source": src, "list": map[string]any{"text": "item"},
+		"previewLimit": 1, "fileListPath": out,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stdout bytes.Buffer
+	if code := run([]string{"scan"}, bytes.NewReader(jobJSON), &stdout); code != 0 {
+		t.Fatalf("exit %d: %s", code, stdout.String())
+	}
+	if !strings.Contains(stdout.String(), `"truncated":true`) {
+		t.Fatalf("expected truncated preview: %s", stdout.String())
+	}
+	data, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := csv.NewReader(strings.NewReader(strings.TrimPrefix(string(data), "\uFEFF"))).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{
+		{"relative_path", "size_bytes", "matched_names", "assigned_to"},
+		{"item_1.txt", "5", "item", "item"},
+		{"item_2,café.txt", "5", "item", "item"},
+	}
+	if !reflect.DeepEqual(rows, want) {
+		t.Errorf("CSV rows %q, want %q", rows, want)
 	}
 }
 

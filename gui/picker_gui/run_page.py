@@ -11,9 +11,9 @@ Shortcuts:  Ctrl+Enter = Export · Ctrl+P = Preview · Esc = Cancel
 import os
 from pathlib import Path
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QIODevice, QSaveFile, QTemporaryDir, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import QFrame, QMessageBox, QScrollArea, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFileDialog, QFrame, QMessageBox, QScrollArea, QSplitter, QVBoxLayout, QWidget
 
 from . import options as O
 from .engine import EngineProcess
@@ -34,6 +34,8 @@ class RunPage(QWidget):
         self.engine.event.connect(self._on_event)
         self.engine.finished.connect(self._on_finished)
         self._command = self._job = self._preview = self._final = None
+        self._file_list_dir = None
+        self._file_list_path = ""
 
         # Left: scrollable form + sticky action bar
         self.form = FormPanel()
@@ -80,6 +82,7 @@ class RunPage(QWidget):
         # Right: results
         self.results = ResultsPanel()
         self.results.cancel_btn.clicked.connect(self.cancel)
+        self.results.file_list_btn.clicked.connect(self._export_file_list)
 
         self.splitter = QSplitter(Qt.Horizontal)
         self.splitter.setHandleWidth(1)
@@ -116,12 +119,17 @@ class RunPage(QWidget):
         if not self._validate(command, self.form.job()):
             return
         job = self.form.job()  # re-read: _validate may have asked for the output path
+        file_list_dir = QTemporaryDir() if command == "scan" else None
+        if file_list_dir is not None and file_list_dir.isValid():
+            job["fileListPath"] = file_list_dir.filePath("matched_files.csv")
         try:
             self.engine.start(command, job)
         except FileNotFoundError as e:
             self.results.banner.show_message("danger", "The search engine isn't built yet", str(e))
             return
         self._command, self._job, self._preview, self._final = command, job, None, None
+        self._file_list_dir = file_list_dir
+        self._file_list_path = ""
         self._set_busy(True)
         self.results.begin(command)
 
@@ -236,6 +244,13 @@ class RunPage(QWidget):
             else:
                 nf = p.get("notFound", 0)
                 missing = f" {fmt_int(nf)} {'name' if nf == 1 else 'names'} found nothing." if nf else ""
+                list_path = self._job.get("fileListPath")
+                if list_path and list_path in (ev.get("reports") or []):
+                    self._file_list_path = list_path
+                    self.results.file_list_btn.show()
+                else:
+                    detail = ev.get("fileListError")
+                    skipped += f" Could not prepare the CSV file list. {detail or ''}"
                 b.show_message(None, "Preview ready — nothing has been copied yet",
                                f"Searched in {took}.{missing} {skipped}".strip(),
                                [(self.export_btn.text(), lambda: self.start("export"))])
@@ -252,6 +267,34 @@ class RunPage(QWidget):
                        "Export complete" + (" with skipped files" if warnings else ""),
                        f"{Path(ev['output']).name}  ·  in {Path(ev['output']).parent}  ·  {took}  {skipped}".strip(),
                        actions)
+
+    def _export_file_list(self):
+        if not self._file_list_path:
+            return
+        dialog = QFileDialog(self, "Export matched files", "", "CSV files (*.csv)")
+        dialog.setAcceptMode(QFileDialog.AcceptSave)
+        dialog.setDefaultSuffix("csv")
+        dialog.selectFile("matched_files.csv")
+        if not dialog.exec():
+            return
+        path = dialog.selectedFiles()[0]
+
+        try:
+            with open(self._file_list_path, "rb") as source:
+                output = QSaveFile(path)
+                if not output.open(QIODevice.WriteOnly):
+                    raise OSError(output.errorString())
+                while data := source.read(1 << 20):
+                    if output.write(data) != len(data):
+                        output.cancelWriting()
+                        raise OSError(output.errorString())
+                if not output.commit():
+                    raise OSError(output.errorString())
+        except OSError as e:
+            self.results.banner.show_message("danger", "Could not save the file list", str(e))
+            return
+        self.results.banner.show_message("success", "File list exported", path,
+                                         [("Open", lambda: open_file(path))])
 
     def _summary(self, ev):
         p = self._preview or {}

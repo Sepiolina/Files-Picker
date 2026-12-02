@@ -1,25 +1,23 @@
-"""
-History page: every export, newest first. Select a run to see its details,
-load its settings back into the Run page, run it again, or open its output.
-"""
+"""Browse exports and reuse the settings from a selected run."""
 
 from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QFrame, QGridLayout, QHeaderView, QMessageBox,
-                               QStackedWidget, QTableView, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QFrame, QGridLayout, QHeaderView,
+                               QMessageBox, QScrollArea, QSizePolicy, QStackedWidget,
+                               QTableView, QVBoxLayout, QWidget)
 
 from . import options as O
 from .delegates import PathDelegate, StatusDelegate
 from .models import FilterProxy, HistoryModel
 from .util import fmt_duration, fmt_int, fmt_size, open_file, reveal
-from .widgets import EmptyState, Panel, button, hbox, label, search_field
+from .widgets import EmptyState, Panel, button, hbox, label, search_field, set_tone
 
 
 class HistoryPage(QWidget):
-    load_requested = Signal(dict)   # job -> put into the Run page
-    rerun_requested = Signal(dict)  # job -> put into the Run page and export
+    load_requested = Signal(dict)
+    rerun_requested = Signal(dict)
     count_changed = Signal(int)
 
     def __init__(self, store, parent=None):
@@ -28,15 +26,20 @@ class HistoryPage(QWidget):
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.store = store
 
-        self.search = search_field("Search folders and outputs…", lambda t: self.proxy.setFilterFixedString(t))
-        self.search.setFixedWidth(300)
-        self.clear_btn = button("Clear all", "trash", "Danger")
+        self.model = HistoryModel(self)
+        self.proxy = FilterProxy(self)
+        self.proxy.setSourceModel(self.model)
+        self.search = search_field("Search folders and outputs…", self._filter)
+        self.search.setAccessibleName("Search history")
+        self.status_filter = QComboBox()
+        self.status_filter.setAccessibleName("Filter by status")
+        self.status_filter.addItem("All statuses", None)
+        for status, (name, _) in HistoryModel.STATUS.items():
+            self.status_filter.addItem(name, status)
+        self.status_filter.currentIndexChanged.connect(self._filter)
+        self.clear_btn = button("Clear history", "trash", "Danger")
         self.clear_btn.clicked.connect(self._clear_all)
 
-        # Table
-        self.model = HistoryModel()
-        self.proxy = FilterProxy()
-        self.proxy.setSourceModel(self.model)
         v = self.view = QTableView()
         v.setModel(self.proxy)
         v.setSortingEnabled(True)
@@ -48,141 +51,235 @@ class HistoryPage(QWidget):
         v.setMouseTracking(True)
         v.setFrameShape(QFrame.NoFrame)
         v.verticalHeader().hide()
-        v.verticalHeader().setDefaultSectionSize(40)
-        v.horizontalHeader().setFixedHeight(36)
-        v.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        v.horizontalHeader().setHighlightSections(False)
-        for col in (1, 5):
-            v.setItemDelegateForColumn(col, PathDelegate(v))
+        v.verticalHeader().setDefaultSectionSize(44)
+        v.setItemDelegateForColumn(1, PathDelegate(v))
         v.setItemDelegateForColumn(7, StatusDelegate(v))
-        h = v.horizontalHeader()
-        for c in range(self.model.columnCount()):
-            h.setSectionResizeMode(c, QHeaderView.ResizeToContents)
-        h.setSectionResizeMode(1, QHeaderView.Stretch)
-        h.setSectionResizeMode(5, QHeaderView.Stretch)
-        v.doubleClicked.connect(lambda _: self._load())
+        header = v.horizontalHeader()
+        header.setFixedHeight(36)
+        header.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        header.setHighlightSections(False)
+        header.moveSection(header.visualIndex(1), 0)
+        for column in (2, 4, 5, 6):
+            v.hideColumn(column)
+        for column in (0, 3, 7):
+            header.setSectionResizeMode(column, QHeaderView.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.Stretch)
+        v.doubleClicked.connect(self._load)
         v.selectionModel().selectionChanged.connect(self._update_details)
 
-        # Details of the selected run
-        self.details = Panel(margins=(18, 16, 18, 16))
-        dl = self.details.lay
-        dl.setSpacing(12)
-        self.d_title = label("", "SectionTitle")
-        self.d_grid = QGridLayout()
-        self.d_grid.setHorizontalSpacing(18)
-        self.d_grid.setVerticalSpacing(6)
-        self.d_grid.setColumnStretch(1, 1)
-        self.btn_delete = button("Delete", "trash", "Danger")
-        self.btn_report = button("Open report", "file")
-        self.btn_show = button("Show output", "folder")
-        self.btn_load = button("Load settings", "sliders",
-                               tooltip="Copy this run's folder, names and options into the Run page")
-        self.btn_rerun = button("Run again", "refresh", "Primary", tooltip="Load the settings and export straight away")
-        self.btn_delete.clicked.connect(self._delete)
-        self.btn_report.clicked.connect(self._open_report)
-        self.btn_show.clicked.connect(lambda: self._selected() and reveal(self._selected()["job"]["output"]["path"]))
-        self.btn_load.clicked.connect(self._load)
-        self.btn_rerun.clicked.connect(self._rerun)
-        dl.addWidget(self.d_title)
-        dl.addLayout(self.d_grid)
-        dl.addLayout(hbox(self.btn_delete, None, self.btn_report, self.btn_show, self.btn_load, self.btn_rerun))
+        self.results = label("", "Hint")
+        table = Panel(margins=(2, 14, 2, 4))
+        table.lay.addLayout(hbox(label("Exports", "H2"), None, self.results, margins=(14, 0, 14, 6)))
+        filters = hbox(self.search, self.status_filter, margins=(14, 6, 14, 12))
+        filters.setStretch(0, 1)
+        table.lay.addLayout(filters)
+        self.table_stack = QStackedWidget()
+        self.table_stack.addWidget(v)
+        self.table_stack.addWidget(EmptyState("No matching exports", "Try another search or status.",
+                                              "search", "Reset filters", self._reset_filters))
+        table.lay.addWidget(self.table_stack, 1)
+
+        self.details = Panel(margins=(16, 14, 16, 14))
+        self.details.setMinimumWidth(345)
+        self.details.setMaximumWidth(450)
+        self.details.lay.setSpacing(12)
+        self.d_status = label("", "Chip")
+        self.d_status.setTextFormat(Qt.PlainText)
+        self.details.lay.addLayout(hbox(label("Export details", "H2"), None, self.d_status))
+
+        self.detail_stack = QStackedWidget()
+        self.detail_stack.addWidget(QWidget())
+        self.detail_stack.addWidget(self._detail_content())
+        self.details.lay.addWidget(self.detail_stack, 1)
+        self.d_empty = label("Select an export to view its details.", "Muted", wrap=True)
+        self.d_empty.setAlignment(Qt.AlignCenter)
+        empty_layout = QVBoxLayout(self.detail_stack.widget(0))
+        empty_layout.addWidget(self.d_empty)
 
         content = QWidget()
-        cl = QVBoxLayout(content)
-        cl.setContentsMargins(0, 0, 0, 0)
-        cl.setSpacing(14)
-        table_card = Panel(margins=(0, 0, 0, 8))
-        table_card.lay.addWidget(self.view)
-        cl.addWidget(table_card, 1)
-        cl.addWidget(self.details)
+        panes = hbox(table, self.details, spacing=12)
+        panes.setStretch(0, 3)
+        panes.setStretch(1, 2)
+        content.setLayout(panes)
 
         self.stack = QStackedWidget()
-        self.stack.addWidget(EmptyState("No exports yet", "Each export is saved here with its settings, "
-                                        "so you can repeat it later in one click.", "history"))
+        self.stack.addWidget(EmptyState("No exports yet", "Exports from the Run tab will appear here.", "history"))
         self.stack.addWidget(content)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(28, 24, 28, 24)
-        lay.setSpacing(16)
-        heading = QVBoxLayout()
-        heading.setSpacing(2)
-        heading.addWidget(label("History", "H1"))
-        heading.addWidget(label("Every export, with its settings — load or repeat any of them.", "Muted"))
-        lay.addLayout(hbox(heading, None, self.search, 4, self.clear_btn))
+        lay.setSpacing(14)
+        lay.addLayout(hbox(label("History", "H1"), None, self.clear_btn))
         lay.addWidget(self.stack, 1)
         self.refresh()
 
+    def _detail_content(self):
+        section = QWidget()
+        section_layout = QVBoxLayout(section)
+        section_layout.setContentsMargins(0, 0, 0, 0)
+        section_layout.setSpacing(12)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        body = QWidget()
+        scroll.setWidget(body)
+        body.setAutoFillBackground(False)
+        scroll.viewport().setAutoFillBackground(False)
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(0, 0, 6, 0)
+        layout.setSpacing(10)
+        self.d_time = label("", "Muted")
+        layout.addWidget(self.d_time)
+
+        fields = (("source", "Source folder"), ("output", "Output"), ("files", "Exported"),
+                  ("names", "Matches"), ("rules", "Matching rules"), ("message", "Message"))
+        self.d_fields = {}
+        for key, name in fields:
+            heading = label(name, "FieldLabel")
+            value = label("", wrap=True)
+            value.setTextFormat(Qt.PlainText)
+            value.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            value.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+            field = QWidget()
+            field_layout = QVBoxLayout(field)
+            field_layout.setContentsMargins(0, 0, 0, 0)
+            field_layout.setSpacing(3)
+            field_layout.addWidget(heading)
+            field_layout.addWidget(value)
+            self.d_fields[key] = (field, value)
+            layout.addWidget(field)
+        layout.addStretch(1)
+        section_layout.addWidget(scroll, 1)
+
+        self.btn_show = button("Show output", "folder")
+        self.btn_report = button("Open report", "file-text")
+        self.btn_load = button("Load settings", "sliders", tooltip="Copy this export's settings into Run")
+        self.btn_rerun = button("Run again", "refresh", "Primary", tooltip="Load the settings and start exporting")
+        self.btn_delete = button("Delete run", "trash", "Danger", tooltip="Remove this run from history")
+        self.btn_show.clicked.connect(self._show_output)
+        self.btn_report.clicked.connect(self._open_report)
+        self.btn_load.clicked.connect(self._load)
+        self.btn_rerun.clicked.connect(self._rerun)
+        self.btn_delete.clicked.connect(self._delete)
+
+        actions = QGridLayout()
+        actions.setHorizontalSpacing(8)
+        actions.setVerticalSpacing(8)
+        actions.setColumnStretch(0, 1)
+        actions.setColumnStretch(1, 1)
+        for index, action in enumerate((self.btn_show, self.btn_report, self.btn_load, self.btn_rerun)):
+            actions.addWidget(action, index // 2, index % 2)
+        section_layout.addLayout(actions)
+        section_layout.addWidget(self.btn_delete, 0, Qt.AlignLeft)
+        return section
+
     def refresh(self):
+        selected = self._selected()
         runs = self.store.history()
         self.model.set_rows(runs)
         self.stack.setCurrentIndex(1 if runs else 0)
-        self.search.setVisible(bool(runs))
         self.clear_btn.setVisible(bool(runs))
-        if runs:
-            self.view.selectRow(0)
-        self._update_details()
+        if not runs:
+            self._reset_filters()
+        self._update_results(selected["id"] if selected else None)
         self.count_changed.emit(len(runs))
 
-    # ---- details ----------------------------------------------------------------------
+    def _filter(self, *_):
+        selected = self._selected()
+        status = self.status_filter.currentData()
+        self.proxy.setFilterFixedString(self.search.text().strip())
+        self.proxy.set_predicate((lambda run: run["status"] == status) if status else None)
+        self._update_results(selected["id"] if selected else None)
+
+    def _reset_filters(self):
+        self.search.clear()
+        self.status_filter.setCurrentIndex(0)
+
+    def _update_results(self, selected_id):
+        total = self.model.rowCount()
+        shown = self.proxy.rowCount()
+        count = fmt_int(shown) if shown == total else f"{fmt_int(shown)} of {fmt_int(total)}"
+        self.results.setText(f"{count} export{'s' if total != 1 else ''}")
+        self.table_stack.setCurrentIndex(0 if shown else 1)
+
+        if shown:
+            for row, run in enumerate(self.model.rows):
+                if run["id"] == selected_id:
+                    index = self.proxy.mapFromSource(self.model.index(row, 1))
+                    if index.isValid():
+                        self.view.setCurrentIndex(index)
+                        self._update_details()
+                        return
+                    break
+            self.view.setCurrentIndex(self.proxy.index(0, 1))
+        self._update_details()
 
     def _selected(self):
         rows = self.view.selectionModel().selectedRows()
         return self.model.rows[self.proxy.mapToSource(rows[0]).row()] if rows else None
 
     def _update_details(self, *_):
-        r = self._selected()
-        self.details.setVisible(r is not None)
-        if not r:
+        run = self._selected()
+        self.d_status.setVisible(bool(run))
+        self.detail_stack.setCurrentIndex(1 if run else 0)
+        if not run:
             return
-        j, s = O.merged_job(r["job"]), r["summary"]
-        status = HistoryModel.STATUS.get(r["status"], (r["status"],))[0]
-        self.d_title.setText(f"{status} · {datetime.fromtimestamp(r['time']):%A %d %B %Y, %H:%M}")
+        job, summary = O.merged_job(run["job"]), run["summary"]
+        output = job["output"]
+        status, tone = HistoryModel.STATUS.get(run["status"], (run["status"], None))
+        self.d_status.setText(status)
+        set_tone(self.d_status, tone)
+        self.d_time.setText(f"{datetime.fromtimestamp(run['time']):%d %B %Y, %H:%M}")
 
-        rows = [
-            ("Searched", j["source"]),
-            ("Names", f"{fmt_int(s.get('names'))} names · {fmt_int(s.get('matched'))} matching files · "
-                      f"{fmt_int(s.get('notFound'))} not found"),
-            ("Saved to", f"{j['output']['path']}  ({O.label(O.OUTPUT_TYPES, j['output']['type'])})"),
-            ("Result", f"{fmt_int(s.get('exported'))} files · {fmt_size(s.get('bytes'))} · "
-                       f"{fmt_duration(s.get('elapsedMs'))}"),
-            ("Rules", " · ".join(O.matching_tokens(j["match"]))),
-        ]
-        if s.get("message"):
-            rows.append(("Error", s["message"]))
-        while self.d_grid.count():
-            self.d_grid.takeAt(0).widget().deleteLater()
-        for i, (key, value) in enumerate(rows):
-            v = label(value, "DetailValue", wrap=True)
-            v.setTextInteractionFlags(Qt.TextSelectableByMouse)
-            self.d_grid.addWidget(label(key, "FieldLabel"), i, 0, Qt.AlignTop)
-            self.d_grid.addWidget(v, i, 1)
+        fields = {
+            "source": job["source"],
+            "output": f"{output['path']}  ({O.label(O.OUTPUT_TYPES, output['type'])})" if output["path"] else "",
+            "files": f"{fmt_int(summary.get('exported'))} files · {fmt_size(summary.get('bytes'))} · "
+                     f"{fmt_duration(summary.get('elapsedMs'))}",
+            "names": f"{fmt_int(summary.get('names'))} names · {fmt_int(summary.get('matched'))} matching files · "
+                     f"{fmt_int(summary.get('notFound'))} not found",
+            "rules": " · ".join(O.matching_tokens(job["match"])),
+            "message": summary.get("message") or "",
+        }
+        self.d_fields["message"][0].setVisible(bool(fields["message"]))
+        for key, value in fields.items():
+            field = self.d_fields[key][1]
+            field.setText(value or "–")
+            field.setToolTip(value)
 
-        self.btn_show.setEnabled(Path(j["output"]["path"]).exists())
-        self.btn_report.setEnabled(any(Path(p).exists() for p in s.get("reports", [])))
+        self.btn_show.setEnabled(bool(output["path"]) and Path(output["path"]).exists())
+        self.btn_report.setEnabled(any(Path(path).exists() for path in summary.get("reports") or []))
 
-    # ---- actions ------------------------------------------------------------------------
-
-    def _load(self):
-        r = self._selected()
-        if r:
-            self.load_requested.emit(self.store.job_for(r))
+    def _load(self, *_):
+        run = self._selected()
+        if run:
+            self.load_requested.emit(self.store.job_for(run))
 
     def _rerun(self):
-        r = self._selected()
-        if r:
-            self.rerun_requested.emit(self.store.job_for(r))
+        run = self._selected()
+        if run:
+            self.rerun_requested.emit(self.store.job_for(run))
+
+    def _show_output(self):
+        run = self._selected()
+        if run:
+            path = O.merged_job(run["job"])["output"]["path"]
+            if path and Path(path).exists():
+                reveal(path)
 
     def _open_report(self):
-        r = self._selected()
-        for p in reversed((r or {}).get("summary", {}).get("reports", [])):
-            if Path(p).exists():
-                open_file(p)
+        run = self._selected()
+        for path in reversed((run or {}).get("summary", {}).get("reports") or []):
+            if Path(path).exists():
+                open_file(path)
                 return
 
     def _delete(self):
-        r = self._selected()
-        if r:
-            self.store.remove_run(r["id"])
+        run = self._selected()
+        if run:
+            self.store.remove_run(run["id"])
             self.refresh()
 
     def _clear_all(self):

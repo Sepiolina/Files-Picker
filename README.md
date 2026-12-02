@@ -100,21 +100,22 @@ With the default **Whole part** mode, `abc` matches `gg_abc_.txt` and `dq1221302
 
 Then **Preview** (see what matches, copy nothing) or **Export** (`Ctrl+Enter`). The result cards show matching files, names not found, total size and files checked; the **Names** tab lists every name and what it matched, and **Only not found** narrows it to the misses.
 
+After a preview finds matches, click **Export CSV** in the results to save the full file list. The CSV includes each file’s relative path, size in bytes, matched names and assigned names. It includes all matches even when the preview shows only a subset.
+
 ![A finished export, with Show in folder and Open report](docs/screenshots/03-run-exported.png)
 
 ![Names that matched nothing, in the dark theme](docs/screenshots/04-run-dark-not-found.png)
 
 ### Compare
 
-Pick any two folders (same drive or different drives) and see how they differ.
+Choose **Folder A** and **Folder B**, then click **Compare**. The folders can be on the same drive or on different drives. The results show the paths, file counts and sizes for both folders.
 
-![Compare: the overview chart and where the differences are](docs/screenshots/06-compare.png)
+![Compare showing both folders, a count for each comparison status, and the compared files](docs/screenshots/06-compare.png)
 
-- **Compare by:** *Size* (fastest), *Size + date* (2-second tolerance for FAT drives) or *Content* (files with equal sizes are compared by checksum).
-- **Ignore sub-folders** pairs files by name only, for folders that are organised differently.
-- A file with the same name and size in a *different sub-folder* counts as **Moved**.
-- Click a count tile to filter the table; the chart groups differences by file type, top folder or size.
-- **Preview** shows the selected file from A and B side by side. **Export CSV** and **Report** save the result.
+- **Compare by** offers *Size* (fastest), *Size + date* (2-second tolerance for FAT drives) and *Content* (files with equal sizes are compared by checksum).
+- Files are paired by relative path. Choose **Match by filename only** to pair files in differently organised folders. With relative-path matching, an otherwise unpaired file with the same name and size in a different sub-folder counts as **Moved**.
+- Click a count tile to filter **Files**, or switch to **Charts** to group results by file type, top folder or size. Double-click a file row to show the file in your file manager.
+- **Preview** shows the selected file from each folder. **Export CSV** saves the rows matching the current filters. **Report** saves a shareable HTML or PDF summary.
 
 ### Snapshots
 
@@ -122,10 +123,9 @@ Scan a folder and everything below it, keep the result as a log, scan again late
 
 ![Snapshots: scan history on the left, what changed on the right](docs/screenshots/07-snapshots.png)
 
-The screen has two panes:
-
-- **Left: New scan and Scan history.** Choose a folder and press **Scan folder**. Each past scan is a card showing its date, folder, size and what changed since the scan before it (`+3 −2 ~1`). When you have scanned more than one folder, a filter lists them. Right-click a scan for *Scan again*, *Open folder* and *Delete*.
-- **Right: the selected scan.** **Scan again** repeats the scan and compares it with the previous one. **Compare with** can use any older scan of the same folder. The tiles count added, removed, modified, moved and unchanged files; click one to filter the list below it. In the toolbar, the clock button toggles a **history chart** of the folder's file count or size over time, the eye button toggles a **preview** of the selected file, **Report** saves a shareable report, and **Export** saves CSV (the changes shown, or every file in the scan).
+- Choose a folder under **New scan** and press **Scan folder**. **Scan history** shows each scan’s folder, date, file count, size and changes since the preceding scan. Use the folder filter to narrow the list, or right-click a scan for *Scan again*, *Open folder* and *Delete*.
+- Select a scan to open its details. **Scan again** repeats the scan, and **Compare with** selects an older scan of the same folder. **Export file list** saves every file in the selected scan, including a first scan, with its relative path, size, modified time and checksum when available.
+- Click a change count to filter the table, then use **Export changes** to save the rows currently shown or all changes as CSV. The clock button toggles a chart of file count or size over time, the eye button toggles the selected file’s preview, and **Report** saves an HTML or PDF report.
 
 **Exact mode (read file contents)** computes a checksum for every file, so edits and renames are detected exactly. It is slower the first time; unchanged files are not read again on later scans. Without it, changes are detected by size and modified time. Scans are stored compressed, one file per scan.
 
@@ -170,7 +170,7 @@ Every export from the Run tab is recorded with its settings.
 
 ![History: past exports with their settings](docs/screenshots/05-history.png)
 
-From a past run you can **Load settings**, **Run again**, **Show output** or **Open report**.
+Search by source folder or output path, filter by export status, or click a column heading to sort. Select a run to see its paths, matching rules, result counts and any error or cancellation message. From the details pane, you can **Load settings**, **Run again**, **Show output** or **Open report**.
 
 ## Options shared by every tab
 

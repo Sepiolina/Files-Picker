@@ -14,15 +14,16 @@ from datetime import datetime
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QProgressBar, QScrollArea, QStackedWidget,
-                               QVBoxLayout, QWidget)
+                               QStyle, QStyleOptionViewItem, QVBoxLayout, QWidget)
 
 from . import charts, fscore as F, report as R
+from .delegates import PathDelegate
 from .jobs import Worker, describe
 from .models import TableModel
 from .preview import PreviewPanel, attach_preview
 from .result_table import ResultTable
 from .util import fmt_duration, fmt_int, fmt_size, reveal, scan_note
-from .widgets import (Banner, EmptyState, Panel, PathField, Segmented, StatTile, button, hbox, label)
+from .widgets import (Banner, ElidedLabel, EmptyState, Panel, PathField, Segmented, StatTile, button, hbox, label)
 
 # status -> (label, colour: theme key or #hex, sort rank)
 STATUS = {
@@ -34,9 +35,9 @@ STATUS = {
 }
 MODES = [("size", "Size"), ("date", "Size + date"), ("content", "Content")]
 MODE_HINT = {
-    "size": "Fastest: files are the same when their sizes match.",
-    "date": "Files are the same when size and modified time match (2 s tolerance).",
-    "content": "Most accurate: files with equal sizes are read and compared by checksum. Slower on big folders.",
+    "size": "Treat equal-sized files as identical. Fastest.",
+    "date": "Check size and modified time, within 2 seconds.",
+    "content": "Verify equal-sized files by checksum. Reads file contents.",
 }
 
 
@@ -76,6 +77,22 @@ class CompareModel(TableModel):
         return c in (2, 3)
 
 
+class ComparePathDelegate(PathDelegate):
+    def paint(self, painter, option, index):
+        if index.siblingAtColumn(0).data() != STATUS["moved"][0]:
+            return super().paint(painter, option, index)
+        proxy = index.model()
+        row = proxy.sourceModel().rows[proxy.mapToSource(index).row()]
+        old, new = row.rel_a, row.rel_b
+        old_folder, _, old_name = old.rpartition("/")
+        new_folder, _, new_name = new.rpartition("/")
+        styled = QStyleOptionViewItem(option)
+        self.initStyleOption(styled, index)
+        styled.text = (f"{new_name}   {old_folder or '.'} → {new_folder or '.'}" if old_name == new_name
+                       else f"{old} → {new}")
+        styled.widget.style().drawControl(QStyle.CE_ItemViewItem, styled, painter, styled.widget)
+
+
 REPORT_COLORS = {"same": "#059669", "diff": "#D97706", "moved": "#8B5CF6", "a_only": "#5B54F0", "b_only": "#06B6D4"}
 
 
@@ -89,42 +106,53 @@ class ComparePage(QWidget):
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.worker = None
         self.result = None
+        self._running_inputs = None
+        self._compared_inputs = None
 
         # ---- controls --------------------------------------------------------
-        self.path_a, self.path_b = PathField(PathField.FOLDER, "Folder A — any folder or drive"), \
-            PathField(PathField.FOLDER, "Folder B — compare it with…")
-        self.swap_btn = button("", "swap", tooltip="Swap A and B")
+        self.path_a = PathField(PathField.FOLDER, "Choose or enter Folder A")
+        self.path_b = PathField(PathField.FOLDER, "Choose or enter Folder B")
+        for side, field in (("A", self.path_a), ("B", self.path_b)):
+            field.edit.setAccessibleName(f"Folder {side}")
+            field.browse_btn.setAccessibleName(f"Browse for Folder {side}")
+        self.swap_btn = button("", "swap", tooltip="Swap Folder A and Folder B")
+        self.swap_btn.setAccessibleName("Swap folders")
         self.swap_btn.setFixedWidth(40)
         self.swap_btn.clicked.connect(self._swap)
         self.mode = Segmented(MODES)
         self.mode.setValue("size")
-        self.mode_hint = label(MODE_HINT["size"], "Hint")
-        self.by_name = QCheckBox("Ignore sub-folders")
-        self.by_name.setToolTip("Match files by name only, wherever they are.\nUse this when the two folders are organised differently.")
+        for mode, hint in MODE_HINT.items():
+            self.mode.buttons[mode].setToolTip(hint)
+            self.mode.buttons[mode].setAccessibleDescription(hint)
+        self.by_name = QCheckBox("Match by filename only")
+        self.by_name.setToolTip("Ignore sub-folder paths when pairing files with the same name.")
         self.skip_hidden = QCheckBox("Skip hidden && system files")
         self.skip_hidden.setChecked(True)
         self.compare_btn = button("Compare", "compare", "Primary")
         self.compare_btn.setProperty("large", True)
-        self.compare_btn.setMinimumWidth(140)
         self.cancel_btn = button("Cancel", "x")
         self.cancel_btn.hide()
-        self.export_btn = button("Export CSV", "download")
+        self.export_btn = button("Export CSV", "download", tooltip="Save the file rows that match the current filters")
         self.export_btn.setEnabled(False)
         self.report_btn = button("Report", "file-text", tooltip="Save a shareable HTML or PDF report")
         self.report_btn.setEnabled(False)
         self.report_btn.clicked.connect(self._report)
-        self.options_btn = button("Ignore rules && scan options…", kind="Link")
+        self.options_btn = button("Scan options…", kind="Link", tooltip="Ignore rules, cloud files, engine")
         self.options_btn.clicked.connect(self.settings_requested.emit)
         self.compare_btn.clicked.connect(self.start)
         self.cancel_btn.clicked.connect(lambda: self.worker and self.worker.cancel())
         self.export_btn.clicked.connect(self._export)
-        self.mode.changed.connect(lambda v: (self.mode_hint.setText(MODE_HINT[v]), self.changed.emit()))
-        for w in (self.path_a, self.path_b):
-            w.changed.connect(lambda _=None: self.changed.emit())
+        self.progress = QProgressBar()
+        self.progress.setRange(0, 0)
+        self.progress.setTextVisible(False)
+        self.status = label("", "Hint")
+        self.banner = Banner()
+        self.progress.hide()
+        self.status.hide()
 
-        controls = Panel(margins=(18, 16, 18, 16))
+        controls = Panel(margins=(16, 12, 16, 12))
         cl = controls.lay
-        cl.setSpacing(12)
+        cl.setSpacing(8)
         pick = hbox(spacing=8)
         col_a, col_b = QVBoxLayout(), QVBoxLayout()
         col_a.setSpacing(4)
@@ -133,33 +161,25 @@ class ComparePage(QWidget):
         col_a.addWidget(self.path_a)
         col_b.addWidget(label("Folder B", "FieldLabel"))
         col_b.addWidget(self.path_b)
-        swap_col = QVBoxLayout()
-        swap_col.addSpacing(20)
-        swap_col.addWidget(self.swap_btn)
         pick.addLayout(col_a, 1)
-        pick.addLayout(swap_col)
+        pick.addWidget(self.swap_btn, 0, Qt.AlignBottom)
         pick.addLayout(col_b, 1)
         cl.addLayout(pick)
-        cl.addLayout(hbox(label("Compare by", "FieldLabel"), self.mode, self.mode_hint, None, spacing=10))
-        self.opts_row = hbox(self.by_name, 12, self.skip_hidden, 4, self.options_btn, None, self.report_btn,
-                             self.export_btn, self.cancel_btn, self.compare_btn, spacing=10)
-        cl.addLayout(self.opts_row)
-
-        self.progress = QProgressBar()
-        self.progress.setRange(0, 0)
-        self.progress.setTextVisible(False)
-        self.status = label("", "Hint")
-        self.banner = Banner()
+        cl.addLayout(hbox(label("Compare by", "FieldLabel"), self.mode, 4, self.by_name, self.skip_hidden,
+                          None, self.cancel_btn, self.compare_btn))
+        cl.addLayout(hbox(self.status, self.progress))
 
         # ---- results -----------------------------------------------------------
         self.tiles = {}
-        tile_row = hbox(spacing=12)
+        tile_row = hbox(spacing=10)
         for key in ("same", "diff", "moved", "a_only", "b_only"):
             t = StatTile(STATUS[key][0], clickable=True)
+            t.setToolTip(f"Filter the file list to {STATUS[key][0].lower()}")
             t.clicked.connect(lambda k=key: self._filter(k))
             self.tiles[key] = t
             tile_row.addWidget(t, 1)
         self.sim_tile = StatTile("Similarity", "compare")
+        self.sim_tile.setToolTip("Percentage of comparison rows marked Identical")
         tile_row.addWidget(self.sim_tile, 1)
 
         self.donut = charts.DonutChart()
@@ -173,7 +193,7 @@ class ComparePage(QWidget):
         self.group.changed.connect(lambda _: self._draw_bars())
         self.bars = charts.StackedBars()
         bars_box = QVBoxLayout()
-        bars_box.addLayout(hbox(label("Where the differences are", "SectionTitle"), None, self.group))
+        bars_box.addLayout(hbox(label("Group by", "SectionTitle"), None, self.group))
         bars_box.addSpacing(6)
         bars_box.addWidget(self.bars)
         bars_box.addStretch(1)
@@ -182,31 +202,86 @@ class ComparePage(QWidget):
         chart_panel.lay.itemAt(0).layout().setStretch(0, 2)
         chart_panel.lay.itemAt(0).layout().setStretch(2, 5)
 
-        self.summary = label("", "Hint", wrap=True)
-        self.table = ResultTable(CompareModel(), path_cols=(1,), status_col=0, stretch_col=1,
-                                 sort=(0, Qt.AscendingOrder), placeholder="Filter files…", min_height=360)
+        self.table = ResultTable(CompareModel(), status_col=0, stretch_col=1,
+                                 sort=(0, Qt.AscendingOrder), placeholder="Filter files…", min_height=100)
+        self.table.view.setAccessibleName("Compared files")
+        self.table.view.setItemDelegateForColumn(1, ComparePathDelegate(self.table.view))
         self.table.activated.connect(self._reveal)
-        self.prev_a, self.prev_b = PreviewPanel("In folder A"), PreviewPanel("In folder B")
+        self.table.search.setFixedWidth(220)
+        self.prev_a, self.prev_b = PreviewPanel("Folder A"), PreviewPanel("Folder B")
         prev_box = QWidget()
         pl = QVBoxLayout(prev_box)
         pl.setContentsMargins(0, 0, 0, 0)
         pl.setSpacing(10)
         pl.addWidget(self.prev_a)
         pl.addWidget(self.prev_b)
-        self.split, self.preview_btn = attach_preview(self.table, prev_box)
-        self.opts_row.insertWidget(self.opts_row.indexOf(self.report_btn), self.preview_btn)
+        self.split, self.preview_btn = attach_preview(self.table, self._scroll(prev_box))
+        self.preview_btn.setToolTip("Show both versions of the selected file")
         self.table.selection_changed.connect(self._row_selected)
 
-        content = QWidget()
-        content.setObjectName("Workspace")
-        content.setAttribute(Qt.WA_StyledBackground, True)
-        rl = QVBoxLayout(content)
-        rl.setContentsMargins(0, 0, 6, 0)
-        rl.setSpacing(14)
-        rl.addLayout(tile_row)
-        rl.addWidget(chart_panel)
+        self.result_view = Segmented([("files", "Files"), ("charts", "Charts")])
+        self.result_view.setValue("files")
+        self.result_view.changed.connect(self._set_result_view)
+        self.views = QStackedWidget()
+        self.views.addWidget(self.split)
+        self.views.addWidget(self._scroll(chart_panel))
+
+        result_header = Panel(margins=(16, 10, 16, 10))
+        result_header.lay.setSpacing(8)
+        result_header.lay.addLayout(hbox(label("Comparison results", "SectionTitle"), self.result_view, None,
+                                          self.preview_btn, self.report_btn, self.export_btn))
+        self.result_paths = {}
+        self.result_counts = {}
+        compared_folders = hbox(spacing=16)
+        for side in ("A", "B"):
+            path = self.result_paths[side] = ElidedLabel("", Qt.ElideMiddle, "Muted")
+            path.setTextFormat(Qt.PlainText)
+            count = self.result_counts[side] = label("", "Hint")
+            folder = hbox(label(f"Folder {side}", "FieldLabel"), path, count)
+            folder.setStretch(1, 1)
+            compared_folders.addLayout(folder, 1)
+        result_header.lay.addLayout(compared_folders)
+        self.summary = ElidedLabel("", Qt.ElideRight, "Hint")
+        self.input_note = label("Folders or settings changed. Compare again to update these results.", "Hint")
+
+        results = QWidget()
+        rl = QVBoxLayout(results)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(8)
+        rl.addWidget(result_header)
         rl.addWidget(self.summary)
-        rl.addWidget(self.split)
+        rl.addWidget(self.input_note)
+        rl.addLayout(tile_row)
+        rl.addWidget(self.views, 1)
+
+        self.stack = QStackedWidget()
+        self.empty = EmptyState(
+            "Compare two folders",
+            "Choose Folder A and Folder B to find matching, changed, moved and one-sided files.", "compare")
+        self.stack.addWidget(self.empty)
+        self.stack.addWidget(self._scroll(results))
+        self.mode.changed.connect(self._inputs_changed)
+        self.path_a.changed.connect(self._inputs_changed)
+        self.path_b.changed.connect(self._inputs_changed)
+        self.by_name.toggled.connect(self._inputs_changed)
+        self.skip_hidden.toggled.connect(self._inputs_changed)
+        self.preview_btn.toggled.connect(self._preview_toggled)
+        self._sync_inputs()
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(28, 24, 28, 24)
+        lay.setSpacing(12)
+        heading = QVBoxLayout()
+        heading.setSpacing(2)
+        heading.addWidget(label("Compare", "H1"))
+        heading.addWidget(label("Compare files across two folders, on the same drive or different drives.", "Muted"))
+        lay.addLayout(hbox(heading, None, self.options_btn))
+        lay.addWidget(controls)
+        lay.addWidget(self.banner)
+        lay.addWidget(self.stack, 1)
+
+    @staticmethod
+    def _scroll(content):
         scroll = QScrollArea()
         scroll.setObjectName("Scroll")
         scroll.setWidgetResizable(True)
@@ -214,46 +289,32 @@ class ComparePage(QWidget):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
         scroll.setWidget(content)
+        return scroll
 
-        self.stack = QStackedWidget()
-        self.empty = EmptyState(
-            "Compare two folders",
-            "Pick any two folders — on the same drive or different ones — and see what is identical, "
-            "different, moved or missing.", "compare")
-        self.stack.addWidget(self.empty)
-        self.path_a.changed.connect(self._sync_empty)
-        self.path_b.changed.connect(self._sync_empty)
-        self._sync_empty()
-        self.stack.addWidget(scroll)
+    def _inputs(self):
+        return (self.path_a.text(), self.path_b.text(), self.mode.value(), self.by_name.isChecked(),
+                self.skip_hidden.isChecked())
 
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(28, 24, 28, 24)
-        lay.setSpacing(14)
-        heading = QVBoxLayout()
-        heading.setSpacing(2)
-        heading.addWidget(label("Compare", "H1"))
-        heading.addWidget(label("See how two folders differ — visually and in numbers.", "Muted"))
-        lay.addLayout(heading)
-        lay.addWidget(controls)
-        lay.addWidget(self.progress)
-        lay.addWidget(self.status)
-        lay.addWidget(self.banner)
-        lay.addWidget(self.stack, 1)
-        self.progress.hide()
-        self.status.hide()
+    def _inputs_changed(self, *_):
+        self._sync_inputs()
+        self.changed.emit()
 
-    def _sync_empty(self, *_):
-        """The empty-state button walks you through: folder A, folder B, then Compare."""
-        ok = lambda p: bool(p) and os.path.isdir(p)
-        ready = ok(self.path_a.text()) and ok(self.path_b.text())
-        self.compare_btn.setEnabled(ready and not self.is_running())
+    def _sync_inputs(self):
+        inputs = self._inputs()
+        a, b, *_ = inputs
+        ready_a, ready_b = os.path.isdir(a), os.path.isdir(b)
+        ready = ready_a and ready_b
+        busy = self.is_running()
+        self.compare_btn.setEnabled(ready and not busy)
         self.compare_btn.setToolTip("" if ready else "Choose both folders first")
-        if not ok(self.path_a.text()):
+        self.empty.action.setEnabled(not busy)
+        if not ready_a:
             self.empty.set_action("Choose folder A…", self.path_a.browse, "folder")
-        elif not ok(self.path_b.text()):
+        elif not ready_b:
             self.empty.set_action("Choose folder B…", self.path_b.browse, "folder")
         else:
             self.empty.set_action("Compare the folders", self.start, "compare")
+        self.input_note.setVisible(self.result is not None and self._compared_inputs != inputs)
 
     # ---- state ----------------------------------------------------------------
 
@@ -266,13 +327,13 @@ class ComparePage(QWidget):
         self.path_a.setText(s.get("a", ""))
         self.path_b.setText(s.get("b", ""))
         self.mode.setValue(s.get("mode", "size"))
-        self.mode_hint.setText(MODE_HINT[self.mode.value()])
         self.by_name.setChecked(s.get("by_name", False))
         self.skip_hidden.setChecked(s.get("skip_hidden", True))
         self.preview_btn.setChecked(s.get("preview", False))
+        self._sync_inputs()
 
     def is_running(self):
-        return self.worker is not None and self.worker.isRunning()
+        return self.worker is not None
 
     def stop_background_work(self):
         if self.worker:
@@ -288,8 +349,8 @@ class ComparePage(QWidget):
     def start(self):
         if self.is_running():
             return
-        a, b = self.path_a.text(), self.path_b.text()
-        import os
+        inputs = self._inputs()
+        a, b, mode, by_name, hidden = inputs
         for name, p in (("A", a), ("B", b)):
             if not p or not os.path.isdir(p):
                 self.banner.show_message("danger", f"Folder {name} isn't set or doesn't exist")
@@ -298,44 +359,58 @@ class ComparePage(QWidget):
             self.banner.show_message("warn", "Both folders are the same", "Choose two different folders to compare.")
             return
         self.banner.hide()
-        mode, by_name, hidden = self.mode.value(), self.by_name.isChecked(), self.skip_hidden.isChecked()
+        self._running_inputs = inputs
         self.worker = Worker(lambda cancel, prog: F.compare_folders(a, b, mode, by_name, hidden, cancel, prog), self)
         self.worker.progress.connect(lambda p: self.status.setText(describe(p)))
         self.worker.done.connect(self._on_done)
-        self.worker.failed.connect(lambda m: (self._busy(False), self.banner.show_message("danger", "Comparison failed", m)))
-        self.worker.cancelled.connect(lambda: (self._busy(False), self.banner.show_message("warn", "Comparison cancelled")))
+        self.worker.failed.connect(lambda m: self.banner.show_message("danger", "Comparison failed", m))
+        self.worker.cancelled.connect(lambda: self.banner.show_message("warn", "Comparison cancelled"))
+        self.worker.finished.connect(self._on_finished)
         self._busy(True)
         self.worker.start()
+
+    def _on_finished(self):
+        self.worker.deleteLater()
+        self.worker = None
+        self._running_inputs = None
+        self._busy(False)
 
     def _busy(self, busy):
         self.progress.setVisible(busy)
         self.status.setVisible(busy)
         self.cancel_btn.setVisible(busy)
-        self.compare_btn.setEnabled(not busy)
+        for field in (self.path_a, self.path_b, self.swap_btn, self.mode, self.by_name, self.skip_hidden, self.options_btn):
+            field.setEnabled(not busy)
+        self._sync_inputs()
         if busy:
             self.status.setText("Starting…")
 
     def _on_done(self, result):
-        self._busy(False)
         self.result = result
+        self._compared_inputs = self._running_inputs
         s = result["stats"]
         counts = s["counts"]
         for key, tile in self.tiles.items():
             tile.set(fmt_int(counts.get(key, 0)))
         self.sim_tile.set(f"{s['similarity']:.0f}%", "success" if s["similarity"] >= 99.5 else None)
         segs = [(STATUS[k][0], counts.get(k, 0), STATUS[k][1]) for k in ("same", "diff", "moved", "a_only", "b_only")]
-        self.donut.set_data(segs, fmt_int(s["total"]), "files compared")
+        self.donut.set_data(segs, fmt_int(s["total"]), "comparison rows")
         self.legend.set_items([(f"{STATUS[k][0]} {fmt_int(counts.get(k, 0))}", STATUS[k][1])
                                for k in ("same", "diff", "moved", "a_only", "b_only") if counts.get(k)])
         self._draw_bars()
         mode_text = {m: t for m, t in MODES}[s["mode"]].lower()
+        for side in ("A", "B"):
+            key = side.lower()
+            self.result_paths[side].setText(s[key])
+            self.result_paths[side].setAccessibleName(f"Compared Folder {side}: {s[key]}")
+            files = s[f"files_{key}"]
+            self.result_counts[side].setText(f"{fmt_int(files)} {'file' if files == 1 else 'files'} · {fmt_size(s[f'bytes_{key}'])}")
         self.summary.setText(
-            f"A: {fmt_int(s['files_a'])} files, {fmt_size(s['bytes_a'])}   ·   "
-            f"B: {fmt_int(s['files_b'])} files, {fmt_size(s['bytes_b'])}   ·   compared by {mode_text}"
-            f"{' (names only)' if s['by_name'] else ''} in {fmt_duration(s['elapsed'] * 1000)}"
+            f"Compared by {mode_text} in {fmt_duration(s['elapsed'] * 1000)}"
+            f"   ·   {'Paired by filename' if s['by_name'] else 'Paired by relative path'}"
             + (f"   ·   {fmt_int(s['errors'])} unreadable folders skipped" if s["errors"] else "")
             + ("   ·   " + scan_note(s["cloud"], s["ignored"]) if s["cloud"] or s["ignored"] else "")
-            + "   ·   double-click a row to show it in your file manager")
+        )
         self.table.set_rows(result["rows"], status_of=lambda r: r.status)
         self.export_btn.setEnabled(bool(result["rows"]))
         self.report_btn.setEnabled(True)
@@ -343,12 +418,18 @@ class ComparePage(QWidget):
         self.prev_b.clear()
         self.stack.setCurrentIndex(1)
         if not result["rows"]:
-            self.banner.show_message("warn", "Both folders are empty")
+            self.banner.show_message("warn", "No files were compared")
         elif counts.get("same") == s["total"]:
             self.banner.show_message("success", "The folders are identical")
 
     def _filter(self, key):
         self.table.set_status(key, STATUS[key][0])
+        self._set_result_view("files")
+
+    def _set_result_view(self, view):
+        self.result_view.setValue(view)
+        self.views.setCurrentIndex(0 if view == "files" else 1)
+        self.preview_btn.setVisible(view == "files")
 
     # ---- charts -------------------------------------------------------------------
 
@@ -377,7 +458,6 @@ class ComparePage(QWidget):
     # ---- actions --------------------------------------------------------------------
 
     def _reveal(self, row):
-        import os
         for root, rel in ((self.result["stats"]["a"], row.rel_a), (self.result["stats"]["b"], row.rel_b)):
             if rel:
                 path = os.path.join(root, rel.replace("/", os.sep))
@@ -385,14 +465,23 @@ class ComparePage(QWidget):
                     reveal(path)
                     return
 
+    def _preview_toggled(self, shown):
+        if shown:
+            self._row_selected()
+        self.changed.emit()
+
     def _row_selected(self):
+        if not self.preview_btn.isChecked():
+            return
         row = self.table.selected()
         if row is None or not self.result:
+            self.prev_a.clear()
+            self.prev_b.clear()
             return
         s = self.result["stats"]
         for panel, root, rel, name in ((self.prev_a, s["a"], row.rel_a, "A"), (self.prev_b, s["b"], row.rel_b, "B")):
             if rel:
-                panel.show_path(os.path.join(root, rel.replace("/", os.sep)))
+                panel.show_path(os.path.join(root, rel.replace("/", os.sep)), caption=rel)
             else:
                 panel.clear(f"Not in folder {name}")
 

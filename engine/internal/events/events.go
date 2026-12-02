@@ -61,14 +61,15 @@ type NameCount struct {
 
 // Done: the command finished successfully.
 type Done struct {
-	Type      string   `json:"type"` // "done"
-	Command   string   `json:"command"`
-	Output    string   `json:"output,omitempty"`
-	Reports   []string `json:"reports,omitempty"`
-	Exported  int      `json:"exported"`
-	Bytes     int64    `json:"bytes"`
-	Warnings  []string `json:"warnings"`
-	ElapsedMs int64    `json:"elapsedMs"`
+	Type          string   `json:"type"` // "done"
+	Command       string   `json:"command"`
+	Output        string   `json:"output,omitempty"`
+	Reports       []string `json:"reports,omitempty"`
+	FileListError string   `json:"fileListError,omitempty"`
+	Exported      int      `json:"exported"`
+	Bytes         int64    `json:"bytes"`
+	Warnings      []string `json:"warnings"`
+	ElapsedMs     int64    `json:"elapsedMs"`
 }
 
 type Error struct {

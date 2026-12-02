@@ -4,12 +4,14 @@ Layout of the Snapshots tab (needs PySide6, runs headless).
 The screen is a two-pane master/detail: new-scan controls + scan history on the left, the selected scan's
 changes on the right. These tests keep it usable at the smallest supported window size.
 """
+import csv
 import gc
 import os
 import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -95,7 +97,7 @@ class SnapshotLayoutTests(unittest.TestCase):
     def test_usable_at_the_smallest_window(self):
         self.show(1040, 640)
         page_rect = self.page.rect()
-        for name in ("again_btn", "export_btn", "report_btn", "scan_btn", "baseline"):
+        for name in ("again_btn", "file_list_btn", "export_btn", "report_btn", "scan_btn", "baseline"):
             w = getattr(self.page, name)
             top_left = w.mapTo(self.page, w.rect().topLeft())
             bottom_right = w.mapTo(self.page, w.rect().bottomRight())
@@ -129,6 +131,29 @@ class SnapshotLayoutTests(unittest.TestCase):
         self.page.list.setCurrentRow(0)                           # the folder with a single scan
         self.assertFalse(self.page.history_btn.isEnabled())
         self.assertFalse(self.page.trend_panel.isVisibleTo(self.page))
+
+    def test_file_list_export_includes_unchanged_files_when_changes_are_filtered(self):
+        self.show(1280, 860)
+        self.page.changes.set_status("added", "Added")
+        destination = os.path.join(self.tmp.name, "file-list.csv")
+        with patch("picker_gui.snapshot_page.QFileDialog.getSaveFileName", return_value=(destination, "")):
+            self.page.file_list_btn.click()
+        with open(destination, newline="", encoding="utf-8-sig") as source:
+            rows = list(csv.DictReader(source))
+        expected = {f"f{i}.txt": i + 1 for i in range(1, 30)}
+        expected.update({f"new{i}.txt": 50 for i in range(4)})
+        self.assertEqual({row["Path"]: int(row["Size (bytes)"]) for row in rows}, expected)
+        self.assertEqual(len(rows), self.second["files"])
+
+    def test_first_scan_clears_the_previous_comparison_and_preserves_file_export(self):
+        self.show(1280, 860)
+        self.assertTrue(self.page.export_btn.isEnabled())
+        self.page.list.setCurrentRow(0)
+        self.assertFalse(self.page.export_btn.isEnabled())
+        self.assertIsNone(self.page._last_diff)
+        self.assertFalse(self.page.changes.model.rows)
+        self.assertTrue(self.page.diff_empty.isVisibleTo(self.page))
+        self.assertTrue(self.page.file_list_btn.isEnabled())
 
 
 if __name__ == "__main__":

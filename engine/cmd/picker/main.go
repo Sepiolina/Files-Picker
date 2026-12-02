@@ -7,7 +7,7 @@
 // Commands:
 //
 //	inspect   parse the name list and report entries / unique / duplicates
-//	scan      find matching files and report them (nothing is written)
+//	scan      find matching files and optionally write a CSV file list
 //	export    scan, then write the zip / tar / folder (+ CSV reports)
 //	tree      list a folder tree (names, sizes, times) in parallel
 //	hash      checksum a list of files in parallel
@@ -172,8 +172,21 @@ func execute(ctx context.Context, command string, j job.Job, emit *events.Emitte
 		totalBytes += f.Size
 	}
 	if command == "scan" {
+		var reports []string
+		var fileListError string
+		if j.FileListPath != "" {
+			if err := report.WriteFileList(ctx, j.FileListPath, res.Files, set); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				fileListError = err.Error()
+			} else {
+				reports = []string{j.FileListPath}
+			}
+		}
 		emit.Emit(events.Done{Type: "done", Command: command, Exported: len(res.Files), Bytes: totalBytes,
-			Warnings: res.Warnings, ElapsedMs: time.Since(started).Milliseconds()})
+			Reports: reports, FileListError: fileListError, Warnings: res.Warnings,
+			ElapsedMs: time.Since(started).Milliseconds()})
 		return nil
 	}
 

@@ -60,9 +60,11 @@ class ResultsPanel(QWidget):
         # Header + progress
         self.title = label("Results", "H2")
         self.status = label("", "Muted")
+        self.file_list_btn = button("Export CSV", "download", tooltip="Save the full list of matching files")
+        self.file_list_btn.hide()
         self.cancel_btn = button("Cancel", "x", tooltip="Stop now (Esc). Nothing is left half-written.")
         self.cancel_btn.hide()
-        self.header = hbox(self.title, 12, self.status, None, self.cancel_btn)
+        self.header = hbox(self.title, 12, self.status, None, self.file_list_btn, self.cancel_btn)
         lay.addLayout(self.header)
         self.progress = QProgressBar()
         self.progress.setTextVisible(False)
@@ -175,6 +177,7 @@ class ResultsPanel(QWidget):
 
     def begin(self, command):
         self.banner.hide()
+        self.file_list_btn.hide()
         self.title.setText("Previewing…" if command == "scan" else "Exporting…")
         self.status.setText("Starting")
         self.progress.setRange(0, 0)  # indeterminate while scanning
@@ -212,8 +215,7 @@ class ResultsPanel(QWidget):
         # "Assigned to" only adds information when a file matched several names.
         multi = any(len(f["matched"]) > 1 for f in ev["files"])
         self.files_view.setColumnHidden(3, not multi)
-        self.files_note.setText(f"First {fmt_int(len(ev['files']))} shown · all are exported"
-                                if ev["truncated"] else "")
+        self.files_note.setText(f"First {fmt_int(len(ev['files']))} shown" if ev["truncated"] else "")
         self.tabs.setTabText(0, f"Files  {fmt_int(ev['matched'])}")
         self.tabs.setTabText(1, f"Names  {fmt_int(len(ev['names']))}")
 

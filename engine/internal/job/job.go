@@ -13,12 +13,13 @@ import (
 )
 
 type Job struct {
-	Source       string `json:"source"`       // folder to search
-	Recursive    bool   `json:"recursive"`    // include sub-folders
-	List         List   `json:"list"`         // the names to look for
-	Match        Match  `json:"match"`        // how names are compared to files
-	Output       Output `json:"output"`       // where/how matched files go
-	PreviewLimit int    `json:"previewLimit"` // max file rows sent back for preview
+	Source       string `json:"source"`                 // folder to search
+	Recursive    bool   `json:"recursive"`              // include sub-folders
+	List         List   `json:"list"`                   // the names to look for
+	Match        Match  `json:"match"`                  // how names are compared to files
+	Output       Output `json:"output"`                 // where/how matched files go
+	PreviewLimit int    `json:"previewLimit"`           // max file rows sent back for preview
+	FileListPath string `json:"fileListPath,omitempty"` // optional CSV destination for scan
 }
 
 type List struct {
