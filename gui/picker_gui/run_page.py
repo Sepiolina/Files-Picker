@@ -9,23 +9,78 @@ Shortcuts:  Ctrl+Enter = Export · Ctrl+P = Preview · Esc = Cancel
 """
 
 import os
+from dataclasses import dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QIODevice, QSaveFile, QTemporaryDir, Qt, Signal
+from PySide6.QtCore import QTemporaryDir, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import QFileDialog, QFrame, QMessageBox, QScrollArea, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QFrame, QMessageBox, QScrollArea, QSplitter,
+                               QVBoxLayout, QWidget)
 
 from . import options as O
 from .engine import EngineProcess
-from .form_panel import FormPanel
+from .file_list import export_file_list
+from .form_panel import FormPanel, combo, form_layout, set_combo
+from .jobs import Worker
 from .results_panel import ResultsPanel
 from .util import fmt_duration, fmt_int, open_file, reveal
-from .widgets import ElidedLabel, button, hbox
+from .widgets import ElidedLabel, button, hbox, label
+
+
+FILE_LIST_FORMATS = {"xlsx": "Excel workbook", "csv": "CSV", "txt": "Plain text"}
+FILE_LIST_PATHS = [("name", "Filename only"), ("relative", "Relative path"), ("full", "Full path")]
+
+
+@dataclass(frozen=True)
+class ScannedFileList:
+    directory: QTemporaryDir  # keep the scan's temporary CSV alive
+    path: str
+    source: str
+    count: int
+
+
+class FileListExportDialog(QDialog):
+    def __init__(self, file_list, parent):
+        super().__init__(parent)
+        self.setWindowTitle("Export file list")
+        self.setMinimumWidth(400)
+        self.file_format = combo([(ext, f"{name} (.{ext})") for ext, name in FILE_LIST_FORMATS.items()])
+        set_combo(self.file_format, "csv")
+        self.path_style = combo(FILE_LIST_PATHS)
+        set_combo(self.path_style, "relative")
+
+        fields = QWidget()
+        form = form_layout(fields)
+        for title, field in (("Format", self.file_format), ("Path style", self.path_style)):
+            heading = label(title, "FieldLabel")
+            heading.setBuddy(field)
+            field.setAccessibleName(title)
+            form.addRow(heading, field)
+
+        count = fmt_int(file_list.count)
+        source = ElidedLabel(file_list.source, Qt.ElideMiddle, "Hint")
+        source.setTextFormat(Qt.PlainText)
+        buttons = QDialogButtonBox(QDialogButtonBox.Cancel)
+        save_as = buttons.addButton("Save as…", QDialogButtonBox.AcceptRole)
+        save_as.setObjectName("Primary")
+        save_as.setDefault(True)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(20, 18, 20, 18)
+        layout.setSpacing(10)
+        files = "file" if file_list.count == 1 else "files"
+        layout.addWidget(label(f"{count} matching {files} from the last preview", "SectionTitle"))
+        layout.addWidget(source)
+        layout.addWidget(fields)
+        layout.addWidget(buttons)
 
 
 class RunPage(QWidget):
     run_recorded = Signal(dict, str, dict)  # job, status, summary -> saved to history
     settings_changed = Signal()
+    file_list_finished = Signal(bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -34,8 +89,10 @@ class RunPage(QWidget):
         self.engine.event.connect(self._on_event)
         self.engine.finished.connect(self._on_finished)
         self._command = self._job = self._preview = self._final = None
-        self._file_list_dir = None
-        self._file_list_path = ""
+        self._pending_file_list_dir = None
+        self._file_list = None
+        self._file_list_worker = None
+        self._file_list_succeeded = False
 
         # Left: scrollable form + sticky action bar
         self.form = FormPanel()
@@ -113,13 +170,18 @@ class RunPage(QWidget):
     def is_running(self):
         return self.engine.is_running()
 
+    def is_saving_file_list(self):
+        return self._file_list_worker is not None
+
     def start(self, command):
-        if self.is_running():
+        if self.is_running() or self.is_saving_file_list():
             return
         if not self._validate(command, self.form.job()):
             return
         job = self.form.job()  # re-read: _validate may have asked for the output path
         file_list_dir = QTemporaryDir() if command == "scan" else None
+        if command == "scan":
+            job["source"] = os.path.abspath(job["source"])
         if file_list_dir is not None and file_list_dir.isValid():
             job["fileListPath"] = file_list_dir.filePath("matched_files.csv")
         try:
@@ -128,8 +190,7 @@ class RunPage(QWidget):
             self.results.banner.show_message("danger", "The search engine isn't built yet", str(e))
             return
         self._command, self._job, self._preview, self._final = command, job, None, None
-        self._file_list_dir = file_list_dir
-        self._file_list_path = ""
+        self._pending_file_list_dir = file_list_dir
         self._set_busy(True)
         self.results.begin(command)
 
@@ -217,6 +278,8 @@ class RunPage(QWidget):
         self._set_busy(False)
         ev = self._final or {"type": "error", "message": "The engine stopped unexpectedly."}
         self._show_outcome(ev)
+        self._pending_file_list_dir = None
+        self.results.file_list_btn.setVisible(self._file_list is not None)
         if self._command == "export":
             status = {"done": "done", "cancelled": "cancelled"}.get(ev["type"], "error")
             self.run_recorded.emit(self._job, status, self._summary(ev))
@@ -238,6 +301,7 @@ class RunPage(QWidget):
         p = self._preview or {}
 
         if self._command == "scan":
+            self._file_list = None
             if not p.get("matched"):
                 b.show_message("warn", "No files match",
                                "Try “Anywhere” matching, check “Compare with”, or choose another folder.")
@@ -246,11 +310,10 @@ class RunPage(QWidget):
                 missing = f" {fmt_int(nf)} {'name' if nf == 1 else 'names'} found nothing." if nf else ""
                 list_path = self._job.get("fileListPath")
                 if list_path and list_path in (ev.get("reports") or []):
-                    self._file_list_path = list_path
-                    self.results.file_list_btn.show()
+                    self._file_list = ScannedFileList(self._pending_file_list_dir, list_path, self._job["source"], p["matched"])
                 else:
                     detail = ev.get("fileListError")
-                    skipped += f" Could not prepare the CSV file list. {detail or ''}"
+                    skipped += f" Could not prepare the file list. {detail or ''}"
                 b.show_message(None, "Preview ready — nothing has been copied yet",
                                f"Searched in {took}.{missing} {skipped}".strip(),
                                [(self.export_btn.text(), lambda: self.start("export"))])
@@ -269,32 +332,61 @@ class RunPage(QWidget):
                        actions)
 
     def _export_file_list(self):
-        if not self._file_list_path:
+        file_list = self._file_list
+        if file_list is None or self.is_running() or self.is_saving_file_list():
             return
-        dialog = QFileDialog(self, "Export matched files", "", "CSV files (*.csv)")
+        options = FileListExportDialog(file_list, self)
+        if not options.exec():
+            options.deleteLater()
+            return
+        file_format = options.file_format.currentData()
+        path_style = options.path_style.currentData()
+        options.deleteLater()
+        dialog = QFileDialog(self, "Save matched file list", "", f"{FILE_LIST_FORMATS[file_format]} (*.{file_format})")
         dialog.setAcceptMode(QFileDialog.AcceptSave)
-        dialog.setDefaultSuffix("csv")
-        dialog.selectFile("matched_files.csv")
+        dialog.setDefaultSuffix(file_format)
+        dialog.selectFile(f"matched_files.{file_format}")
         if not dialog.exec():
+            dialog.deleteLater()
             return
         path = dialog.selectedFiles()[0]
-
-        try:
-            with open(self._file_list_path, "rb") as source:
-                output = QSaveFile(path)
-                if not output.open(QIODevice.WriteOnly):
-                    raise OSError(output.errorString())
-                while data := source.read(1 << 20):
-                    if output.write(data) != len(data):
-                        output.cancelWriting()
-                        raise OSError(output.errorString())
-                if not output.commit():
-                    raise OSError(output.errorString())
-        except OSError as e:
-            self.results.banner.show_message("danger", "Could not save the file list", str(e))
+        dialog.deleteLater()
+        if not path.lower().endswith(f".{file_format}"):
+            self.results.banner.show_message("warn", "Check the file extension", f"Choose a .{file_format} file to save this list.")
             return
-        self.results.banner.show_message("success", "File list exported", path,
-                                         [("Open", lambda: open_file(path))])
+
+        def save(_cancel, _progress):
+            export_file_list(file_list.path, path, file_format, path_style, file_list.source)
+            return path
+
+        self._file_list_worker = Worker(save, self)
+        self._file_list_worker.done.connect(self._on_file_list_saved)
+        self._file_list_worker.failed.connect(self._on_file_list_failed)
+        self._file_list_worker.finished.connect(self._on_file_list_finished)
+        self._set_file_list_busy(True)
+        self._file_list_worker.start()
+
+    def _set_file_list_busy(self, busy):
+        self._set_busy(busy)
+        self.results.file_list_btn.setEnabled(not busy)
+        self.results.file_list_btn.setText("Saving file list…" if busy else "Export file list")
+        if busy:
+            self.results.banner.hide()
+
+    def _on_file_list_saved(self, path):
+        self._file_list_succeeded = True
+        self.results.banner.show_message("success", "File list exported", path, [("Open", lambda: open_file(path))])
+
+    def _on_file_list_failed(self, message):
+        self.results.banner.show_message("danger", "Could not save the file list", message)
+
+    def _on_file_list_finished(self):
+        succeeded = self._file_list_succeeded
+        self._file_list_succeeded = False
+        self._file_list_worker.deleteLater()
+        self._file_list_worker = None
+        self._set_file_list_busy(False)
+        self.file_list_finished.emit(succeeded)
 
     def _summary(self, ev):
         p = self._preview or {}

@@ -60,7 +60,7 @@ class ResultsPanel(QWidget):
         # Header + progress
         self.title = label("Results", "H2")
         self.status = label("", "Muted")
-        self.file_list_btn = button("Export CSV", "download", tooltip="Save the full list of matching files")
+        self.file_list_btn = button("Export file list", "download", tooltip="Save every match from the last completed preview")
         self.file_list_btn.hide()
         self.cancel_btn = button("Cancel", "x", tooltip="Stop now (Esc). Nothing is left half-written.")
         self.cancel_btn.hide()

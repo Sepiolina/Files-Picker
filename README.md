@@ -100,7 +100,7 @@ With the default **Whole part** mode, `abc` matches `gg_abc_.txt` and `dq1221302
 
 Then **Preview** (see what matches, copy nothing) or **Export** (`Ctrl+Enter`). The result cards show matching files, names not found, total size and files checked; the **Names** tab lists every name and what it matched, and **Only not found** narrows it to the misses.
 
-After a preview finds matches, click **Export CSV** in the results to save the full file list. The CSV includes each file’s relative path, size in bytes, matched names and assigned names. It includes all matches even when the preview shows only a subset.
+After a preview finds matches, click **Export file list** to save it as an Excel workbook (`.xlsx`), CSV (`.csv`), or plain text (`.txt`). Choose **Filename only**, **Relative path** (from the searched folder), or **Full path**. Excel and CSV also include each file’s size in bytes, matched names and assigned names. Plain text contains one filename or path per line. The export covers every match from the last completed preview, including matches hidden by filters or the preview’s display limit.
 
 ![A finished export, with Show in folder and Open report](docs/screenshots/03-run-exported.png)
 

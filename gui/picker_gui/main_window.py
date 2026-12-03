@@ -36,6 +36,7 @@ class MainWindow(FramelessWindow):
     def __init__(self, store):
         super().__init__()
         self.store = store
+        self._close_after_file_list = False
         self.setWindowTitle("File Picker")
         self.resize(1280, 820)
         self.setMinimumSize(1040, 680)
@@ -102,6 +103,7 @@ class MainWindow(FramelessWindow):
 
         # Wiring
         self.run_page.run_recorded.connect(self._record_run)
+        self.run_page.file_list_finished.connect(self._finish_waiting_to_close)
         self.history_page.load_requested.connect(self._load_job)
         self.history_page.rerun_requested.connect(self._rerun_job)
         self.history_page.count_changed.connect(self._update_history_count)
@@ -207,7 +209,17 @@ class MainWindow(FramelessWindow):
         self.ui["splitter"] = bytes(self.run_page.splitter.saveState().toBase64()).decode()
         self.store.save_settings(self.run_page.job(), self.ui)
 
+    def _finish_waiting_to_close(self, succeeded):
+        close_requested = self._close_after_file_list
+        self._close_after_file_list = False
+        if close_requested and succeeded:
+            self.close()
+
     def closeEvent(self, e):
+        if self.run_page.is_saving_file_list():
+            self._close_after_file_list = True
+            e.ignore()
+            return
         if self.run_page.is_running():
             answer = QMessageBox.question(self, "Stop the export?",
                                           "An export is still running. Stop it and quit?")
