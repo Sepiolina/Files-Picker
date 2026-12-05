@@ -2,8 +2,8 @@
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFontDatabase
-from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QGridLayout, QPlainTextEdit, QSizePolicy,
-                               QVBoxLayout)
+from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QFrame, QGridLayout, QPlainTextEdit,
+                               QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
 from . import fscore
 from .widgets import button, hbox, label
@@ -15,7 +15,6 @@ class ScanSettingsDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Scan options")
-        self.setMinimumWidth(680)
         cfg = fscore.config
 
         self.rules = QPlainTextEdit(cfg.ignore)
@@ -57,7 +56,8 @@ class ScanSettingsDialog(QDialog):
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
 
-        lay = QVBoxLayout(self)
+        content = QWidget()
+        lay = QVBoxLayout(content)
         lay.setContentsMargins(22, 20, 22, 18)
         lay.setSpacing(10)
         lay.addWidget(label("Ignore rules", "H2"))
@@ -75,10 +75,18 @@ class ScanSettingsDialog(QDialog):
         lay.addWidget(label("Engine", "H2"))
         lay.addWidget(self.use_engine)
         lay.addWidget(self.engine_status)
-        lay.addSpacing(8)
-        lay.addWidget(buttons)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setWidget(content)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(scroll)
+        outer.addLayout(hbox(None, buttons, margins=(16, 0, 16, 12)))
         self._count()
-        self.resize(self.sizeHint())
+        available = self.screen().availableGeometry()
+        self.resize(min(700, available.width() - 32),
+                    min(content.sizeHint().height() + buttons.sizeHint().height() + 30, available.height() - 64))
 
     def _add(self, rule):
         lines = self.rules.toPlainText().splitlines()

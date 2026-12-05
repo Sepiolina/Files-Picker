@@ -15,6 +15,10 @@ from .util import fmt_duration, fmt_int, fmt_size, open_file, reveal
 from .widgets import EmptyState, Panel, button, hbox, label, search_field, set_tone
 
 
+class _FilterEmptyState(EmptyState):
+    BODY_W = 235
+
+
 class HistoryPage(QWidget):
     load_requested = Signal(dict)
     rerun_requested = Signal(dict)
@@ -68,16 +72,21 @@ class HistoryPage(QWidget):
         v.selectionModel().selectionChanged.connect(self._update_details)
 
         self.results = label("", "Hint")
-        table = Panel(margins=(2, 14, 2, 4))
+        self.table_panel = table = Panel(margins=(2, 14, 2, 4))
         table.lay.addLayout(hbox(label("Exports", "H2"), None, self.results, margins=(14, 0, 14, 6)))
         filters = hbox(self.search, self.status_filter, margins=(14, 6, 14, 12))
         filters.setStretch(0, 1)
         table.lay.addLayout(filters)
         self.table_stack = QStackedWidget()
         self.table_stack.addWidget(v)
-        self.table_stack.addWidget(EmptyState("No matching exports", "Try another search or status.",
+        self.table_stack.addWidget(_FilterEmptyState("No matching exports", "Try another search or status.",
                                               "search", "Reset filters", self._reset_filters))
         table.lay.addWidget(self.table_stack, 1)
+        self.details_btn = button("View details")
+        self.details_btn.clicked.connect(lambda: self._show_details(True))
+        table.lay.addLayout(hbox(None, self.details_btn, margins=(14, 8, 14, 4)))
+        self.details_btn.hide()
+        self._details_open = False
 
         self.details = Panel(margins=(16, 14, 16, 14))
         self.details.setMinimumWidth(345)
@@ -85,7 +94,10 @@ class HistoryPage(QWidget):
         self.details.lay.setSpacing(12)
         self.d_status = label("", "Chip")
         self.d_status.setTextFormat(Qt.PlainText)
-        self.details.lay.addLayout(hbox(label("Export details", "H2"), None, self.d_status))
+        self.back_btn = button("Back to exports", kind="Small")
+        self.back_btn.clicked.connect(lambda: self._show_details(False))
+        self.details.lay.addLayout(hbox(label("Export details", "H2"), None, self.d_status, self.back_btn))
+        self.back_btn.hide()
 
         self.detail_stack = QStackedWidget()
         self.detail_stack.addWidget(QWidget())
@@ -112,6 +124,29 @@ class HistoryPage(QWidget):
         lay.addLayout(hbox(label("History", "H1"), None, self.clear_btn))
         lay.addWidget(self.stack, 1)
         self.refresh()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        compact = event.size().width() < 880
+        margins = (16, 12, 16, 12) if compact else (28, 24, 28, 24)
+        self.layout().setContentsMargins(*margins)
+        self._sync_panes()
+
+    def _show_details(self, opened):
+        self._details_open = opened
+        self._sync_panes()
+        if opened:
+            self.back_btn.setFocus()
+        else:
+            self.view.setFocus()
+
+    def _sync_panes(self):
+        compact = self.width() < 880
+        self.table_panel.setVisible(not compact or not self._details_open)
+        self.details.setVisible(not compact or self._details_open)
+        self.details_btn.setVisible(compact)
+        self.back_btn.setVisible(compact)
+        self.details.setMaximumWidth(16777215 if compact else 450)
 
     def _detail_content(self):
         section = QWidget()
@@ -180,6 +215,9 @@ class HistoryPage(QWidget):
         runs = self.store.history()
         self.model.set_rows(runs)
         self.stack.setCurrentIndex(1 if runs else 0)
+        if not runs:
+            self._details_open = False
+        self._sync_panes()
         self.clear_btn.setVisible(bool(runs))
         if not runs:
             self._reset_filters()
@@ -222,6 +260,7 @@ class HistoryPage(QWidget):
 
     def _update_details(self, *_):
         run = self._selected()
+        self.details_btn.setEnabled(bool(run))
         self.d_status.setVisible(bool(run))
         self.detail_stack.setCurrentIndex(1 if run else 0)
         if not run:

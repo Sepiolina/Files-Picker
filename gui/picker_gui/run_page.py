@@ -14,8 +14,8 @@ from pathlib import Path
 
 from PySide6.QtCore import QTemporaryDir, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QFrame, QMessageBox, QScrollArea, QSplitter,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QBoxLayout, QDialog, QDialogButtonBox, QFileDialog, QFrame, QMessageBox, QScrollArea,
+                               QSplitter, QVBoxLayout, QWidget)
 
 from . import options as O
 from .engine import EngineProcess
@@ -93,6 +93,8 @@ class RunPage(QWidget):
         self._file_list = None
         self._file_list_worker = None
         self._file_list_succeeded = False
+        self._sidebar_target = None
+        self._compact_sidebar = None
 
         # Left: scrollable form + sticky action bar
         self.form = FormPanel()
@@ -106,25 +108,24 @@ class RunPage(QWidget):
         scroll.setWidget(self.form)
 
         # Action bar: what will happen (left) · Preview · Export (primary, largest)
-        self.context_title = ElidedLabel("", Qt.ElideRight, "SectionTitle")
+        self.context_title = label("", "SectionTitle")
         self.context = ElidedLabel("", Qt.ElideRight, "Hint")
-        context = QVBoxLayout()
-        context.setSpacing(1)
-        context.addWidget(self.context_title)
-        context.addWidget(self.context)
+        self._action_context = QBoxLayout(QBoxLayout.TopToBottom)
+        self._action_context.addWidget(self.context_title)
+        self._action_context.addWidget(self.context)
         self.preview_btn = button("Preview", "eye", tooltip="See what matches — nothing is copied  (Ctrl+P)")
         self.export_btn = button("Export", "download", "Primary",
                                  tooltip="Find and export the matching files  (Ctrl+Enter)")
-        self.export_btn.setMinimumWidth(150)
         for b in (self.preview_btn, self.export_btn):
             b.setProperty("large", True)
         self.preview_btn.clicked.connect(lambda: self.start("scan"))
         self.export_btn.clicked.connect(lambda: self.start("export"))
         bar = QFrame()
         bar.setObjectName("ActionBar")
-        bar_lay = hbox(context, 16, self.preview_btn, self.export_btn, spacing=10, margins=(20, 14, 20, 14))
-        bar_lay.setStretch(0, 1)
-        bar.setLayout(bar_lay)
+        self._action_buttons = hbox(self.preview_btn, self.export_btn, spacing=10)
+        self._action_layout = QBoxLayout(QBoxLayout.LeftToRight, bar)
+        self._action_layout.addLayout(self._action_context, 1)
+        self._action_layout.addLayout(self._action_buttons)
 
         left = QWidget()
         left.setObjectName("Sidebar")
@@ -134,10 +135,11 @@ class RunPage(QWidget):
         ll.setSpacing(0)
         ll.addWidget(scroll, 1)
         ll.addWidget(bar)
-        left.setMinimumWidth(440)
+        left.setMinimumWidth(320)
 
         # Right: results
         self.results = ResultsPanel()
+        self.results.setMinimumWidth(392)
         self.results.cancel_btn.clicked.connect(self.cancel)
         self.results.file_list_btn.clicked.connect(self._export_file_list)
 
@@ -149,6 +151,7 @@ class RunPage(QWidget):
         self.splitter.setStretchFactor(1, 1)
         self.splitter.setSizes([480, 800])
         self.splitter.setChildrenCollapsible(False)
+        self.splitter.splitterMoved.connect(self._layout_sidebar)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self.splitter)
@@ -158,6 +161,33 @@ class RunPage(QWidget):
         QShortcut(QKeySequence("Ctrl+P"), self, lambda: self.start("scan"))
         QShortcut(QKeySequence("Esc"), self, self.cancel)
         self._refresh_context()
+        self._layout_sidebar()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        width = event.size().width()
+        target = 322 if width < 780 else 350 if width < 930 else 390 if width < 1100 else 480
+        if target != self._sidebar_target:
+            self._sidebar_target = target
+            self.splitter.setSizes([target, width - target])
+        self._layout_sidebar()
+
+    def _layout_sidebar(self, *_):
+        compact = self.splitter.widget(0).width() < 435
+        if compact == self._compact_sidebar:
+            return
+        self._compact_sidebar = compact
+        self.form.set_compact(compact)
+        self._action_layout.setDirection(QBoxLayout.TopToBottom if compact else QBoxLayout.LeftToRight)
+        self._action_layout.setContentsMargins(*((12, 8, 12, 8) if compact else (20, 14, 20, 14)))
+        self._action_layout.setSpacing(6 if compact else 18)
+        self._action_layout.setStretch(0, 0 if compact else 1)
+        self._action_context.setSpacing(8 if compact else 1)
+        self._action_context.setDirection(QBoxLayout.LeftToRight if compact else QBoxLayout.TopToBottom)
+        self._action_context.setStretch(1, 1 if compact else 0)
+        self.export_btn.setMinimumWidth(0 if compact else 150)
+        for i in range(2):
+            self._action_buttons.setStretch(i, 1 if compact else 0)
 
     # ---- public -------------------------------------------------------------------
 
@@ -314,7 +344,7 @@ class RunPage(QWidget):
                 else:
                     detail = ev.get("fileListError")
                     skipped += f" Could not prepare the file list. {detail or ''}"
-                b.show_message(None, "Preview ready — nothing has been copied yet",
+                b.show_message(None, "Preview ready",
                                f"Searched in {took}.{missing} {skipped}".strip(),
                                [(self.export_btn.text(), lambda: self.start("export"))])
             return

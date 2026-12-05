@@ -8,7 +8,7 @@ import os
 import zlib
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QCheckBox, QFrame, QProgressBar, QSplitter, QStackedWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QMenu, QProgressBar, QSizePolicy, QSplitter, QStackedWidget, QVBoxLayout, QWidget)
 
 from . import charts, fscore as F, report as R
 from .jobs import Worker, describe
@@ -17,7 +17,7 @@ from .preview import PreviewPanel
 from .result_table import ResultTable
 from .treemap_widget import DIR_COLORS, REST_COLOR, TYPE_COLORS, Item, TreemapWidget, file_type_group
 from .util import fmt_duration, fmt_int, fmt_size, reveal, scan_note
-from .widgets import Banner, EmptyState, Panel, PathField, StatTile, button, hbox, label
+from .widgets import Banner, ElidedLabel, EmptyState, Panel, PathField, StatTile, button, hbox, label
 
 MAX_FILE_TILES, MAX_TILES = 60, 220
 
@@ -90,10 +90,11 @@ class SpacePage(QWidget):
 
         # ---- controls ------------------------------------------------------------
         self.path = PathField(PathField.FOLDER, "Folder or drive to measure")
+        self.path.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.path.changed.connect(lambda _=None: self.changed.emit())
         self.skip_hidden = QCheckBox("Skip hidden && system files")
         self.skip_hidden.setChecked(True)
-        self.options_btn = button("Ignore rules && scan options…", kind="Link")
+        self.options_btn = button("Scan options…", kind="Link", tooltip="Ignore rules and scan options")
         self.options_btn.clicked.connect(self.settings_requested.emit)
         self.scan_btn = button("Measure", "grid", "Primary")
         self.scan_btn.setProperty("large", True)
@@ -106,9 +107,10 @@ class SpacePage(QWidget):
         self.report_btn.setEnabled(False)
         self.report_btn.clicked.connect(self._report)
 
-        controls = Panel(margins=(18, 16, 18, 16))
-        controls.lay.setSpacing(12)
-        controls.lay.addWidget(label("Folder", "FieldLabel"))
+        controls = Panel(margins=(14, 10, 14, 10))
+        controls.lay.setSpacing(8)
+        self.folder_label = label("Folder", "FieldLabel")
+        controls.lay.addWidget(self.folder_label)
         controls.lay.addWidget(self.path)
         controls.lay.addLayout(hbox(self.skip_hidden, 4, self.options_btn, None, self.report_btn, self.cancel_btn,
                                     self.scan_btn, spacing=10))
@@ -117,11 +119,14 @@ class SpacePage(QWidget):
         self.progress.setTextVisible(False)
         self.status = label("", "Hint")
         self.banner = Banner()
+        self.summary = ElidedLabel("", Qt.ElideRight, "Hint")
+        self.summary.hide()
 
         # ---- results ----------------------------------------------------------------
-        self.crumbs = QWidget()
-        self.crumb_lay = hbox(spacing=4)
-        self.crumbs.setLayout(self.crumb_lay)
+        self.crumbs = ElidedLabel("", Qt.ElideLeft, "Hint")
+        self.parent_btn = button("Folders", "folder", tooltip="Go to an ancestor folder")
+        self.parent_menu = QMenu(self.parent_btn)
+        self.parent_btn.setMenu(self.parent_menu)
         self.up_btn = button("↑ Up", kind="Small")
         self.up_btn.clicked.connect(self._up)
         self.t_size, self.t_files, self.t_big = StatTile("This folder", "grid"), StatTile("Files inside"), StatTile("Largest item")
@@ -130,48 +135,54 @@ class SpacePage(QWidget):
             tiles.setStretch(i, 1)
 
         self.treemap = TreemapWidget()
+        self.treemap.setMinimumSize(290, 0)
         self.treemap.folder_clicked.connect(lambda it: self._go(it.key))
         self.treemap.file_clicked.connect(self._file_picked)
         self.treemap.file_activated.connect(lambda it: self._reveal_file(it.key))
         self.legend = charts.Legend()
         self.legend.set_items([("Folders", DIR_COLORS[0])] + [(name.capitalize(), color) for name, color in TYPE_COLORS.items()])
-        tm_panel = Panel(margins=(10, 10, 10, 8))
+        self.map_panel = tm_panel = Panel(margins=(10, 10, 10, 8))
         tm_panel.lay.addWidget(self.treemap, 1)
         tm_panel.lay.addSpacing(4)
         tm_panel.lay.addWidget(self.legend)
 
         self.table = ResultTable(SpaceModel(), stretch_col=0, sort=(2, Qt.DescendingOrder), with_search=False,
-                                 min_height=160, show_count=False)
+                                 min_height=105, show_count=False)
         self.table.activated.connect(self._row_activated)
         self.table.selection_changed.connect(self._row_selected)
         self.preview = PreviewPanel()
         self.preview_btn = button("Preview", "eye", tooltip="Show a preview of the selected file")
         self.preview_btn.setCheckable(True)
         self.preview.hide()
-        self.preview_btn.toggled.connect(self.preview.setVisible)
-        right = QSplitter(Qt.Vertical)
+        self.preview_btn.toggled.connect(self._sync_preview)
+        self.details_split = right = QSplitter(Qt.Vertical)
         right.setChildrenCollapsible(False)
         right.setHandleWidth(10)
         right.addWidget(self.table)
         right.addWidget(self.preview)
         right.setStretchFactor(0, 3)
         right.setStretchFactor(1, 2)
-        main = QSplitter(Qt.Horizontal)
+        self.main_split = main = QSplitter(Qt.Horizontal)
         main.setChildrenCollapsible(False)
         main.setHandleWidth(10)
         main.addWidget(tm_panel)
         main.addWidget(right)
         main.setSizes([680, 380])
+        self._compact_map = False
 
         results = QWidget()
         rl = QVBoxLayout(results)
         rl.setContentsMargins(0, 0, 0, 0)
         rl.setSpacing(12)
-        rl.addLayout(hbox(self.up_btn, self.crumbs, None, self.preview_btn, spacing=8))
+        navigation = hbox(self.up_btn, self.parent_btn, self.crumbs, self.preview_btn)
+        navigation.setStretch(2, 1)
+        rl.addLayout(navigation)
         rl.addLayout(tiles)
+        rl.addWidget(self.summary)
         rl.addWidget(main, 1)
 
         self.stack = QStackedWidget()
+        self.stack.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
         self.empty = EmptyState(
             "See what is using your space",
             "Measure a folder or a whole drive. Every folder and large file becomes a tile sized by how much "
@@ -187,7 +198,8 @@ class SpacePage(QWidget):
         heading = QVBoxLayout()
         heading.setSpacing(2)
         heading.addWidget(label("Space", "H1"))
-        heading.addWidget(label("A map of your folders: bigger tile, more space used.", "Muted"))
+        self.subtitle = label("A map of your folders: bigger tile, more space used.", "Muted")
+        heading.addWidget(self.subtitle)
         lay.addLayout(heading)
         lay.addWidget(controls)
         lay.addWidget(self.progress)
@@ -196,6 +208,38 @@ class SpacePage(QWidget):
         lay.addWidget(self.stack, 1)
         self.progress.hide()
         self.status.hide()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        compact = event.size().height() < 740
+        margins = (16, 12, 16, 12) if compact else (28, 24, 28, 24)
+        self.layout().setContentsMargins(*margins)
+        self.layout().setSpacing(8 if compact else 14)
+        self.subtitle.setVisible(not compact)
+        banner_margins = (12, 5, 6, 5) if compact else (14, 12, 8, 12)
+        self.banner.layout().setContentsMargins(*banner_margins)
+        self.folder_label.setVisible(not compact)
+        short = event.size().height() < 620
+        for tile in (self.t_size, self.t_files, self.t_big):
+            tile.setVisible(not short)
+        compact_map = event.size().width() < 900
+        if compact_map != self._compact_map:
+            self._compact_map = compact_map
+            self.main_split.setSizes([400, 400] if compact_map else [680, 380])
+        self._sync_preview()
+
+    def _sync_preview(self):
+        show_preview = self.preview_btn.isChecked()
+        # Keep the list full-height when the chart and preview cannot stack comfortably.
+        compact_preview = self.height() < 740 and show_preview
+        orientation = Qt.Horizontal if compact_preview else Qt.Vertical
+        changed = self.details_split.orientation() != orientation
+        self.details_split.setOrientation(orientation)
+        self.map_panel.setVisible(not compact_preview)
+        self.preview.setVisible(show_preview)
+        self.summary.setVisible(self.height() < 620 and not compact_preview)
+        if changed and show_preview:
+            self.details_split.setSizes([460, 300])
 
     def _sync_empty(self, *_):
         """The empty-state button first asks for a folder, then starts the scan."""
@@ -248,6 +292,7 @@ class SpacePage(QWidget):
         self.progress.setVisible(busy)
         self.status.setVisible(busy)
         self.cancel_btn.setVisible(busy)
+        self.scan_btn.setVisible(not busy)
         self.scan_btn.setEnabled(not busy)
         if busy:
             self.status.setText("Starting…")
@@ -258,9 +303,6 @@ class SpacePage(QWidget):
         self.report_btn.setEnabled(True)
         self.stack.setCurrentIndex(1)
         self._show(data["root"])
-        note = scan_note(data["cloud"], data["ignored"])
-        self.banner.show_message("success", f"{fmt_size(data['bytes'])} in {fmt_int(data['files'])} files",
-                                 f"Measured in {fmt_duration(data['elapsed'] * 1000)}. " + note)
 
     # ---- navigation ---------------------------------------------------------------------------------
 
@@ -286,25 +328,25 @@ class SpacePage(QWidget):
         self.table.set_rows(items)
         self.preview.clear()
         self.up_btn.setEnabled(node.parent is not None)
-        # breadcrumb
-        while self.crumb_lay.count():
-            w = self.crumb_lay.takeAt(0).widget()
-            if w:
-                w.setParent(None)   # leave the layout now; deleteLater alone keeps painting until the next event
-                w.deleteLater()
-        chain = [self.data["root"]] + node.path_parts()
-        for i, n in enumerate(chain):
-            b = button(n.name if i else self.data["path"], kind="Link" if i < len(chain) - 1 else "Small")
-            b.setEnabled(i < len(chain) - 1)
-            b.clicked.connect(lambda _=False, target=n: self._show(target))
-            self.crumb_lay.addWidget(b)
-            if i < len(chain) - 1:
-                self.crumb_lay.addWidget(label("›", "Hint"))
-        self.crumb_lay.addStretch(1)
+        self.crumbs.setText(self._abs(node.rel) if node.rel else self.data["path"])
+        self.parent_menu.clear()
+        ancestors = [self.data["root"]] + node.path_parts()
+        for ancestor in ancestors[:-1]:
+            self.parent_menu.addAction(ancestor.name or self.data["path"],
+                                       lambda target=ancestor: self._show(target))
+        self.parent_btn.setEnabled(len(ancestors) > 1)
         self.t_size.set(fmt_size(node.size))
         self.t_files.set(fmt_int(node.count))
         biggest = max(items, key=lambda i: i.size, default=None)
-        self.t_big.set(fmt_size(biggest.size) if biggest else "–")
+        largest = fmt_size(biggest.size) if biggest else "–"
+        self.t_big.set(largest)
+        note = scan_note(self.data["cloud"], self.data["ignored"])
+        elapsed = f"Measured in {fmt_duration(self.data['elapsed'] * 1000)}."
+        details = f"{elapsed} {note}".strip()
+        self.t_size.setToolTip(details)
+        self.summary.setText(f"{fmt_size(node.size)} in {fmt_int(node.count)} files · Largest item {largest}"
+                             + (" · Some files skipped" if note else ""))
+        self.summary.setToolTip(f"{self.summary.toolTip()}\n{details}")
 
     # ---- selection ------------------------------------------------------------------------------------
 

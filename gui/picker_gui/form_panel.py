@@ -14,7 +14,7 @@ Design notes
 from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QFormLayout, QLineEdit, QMessageBox,
+from PySide6.QtWidgets import (QBoxLayout, QCheckBox, QComboBox, QFileDialog, QFormLayout, QLineEdit, QMessageBox,
                                QToolButton, QVBoxLayout, QWidget)
 
 from . import options as O
@@ -56,6 +56,7 @@ def form_layout(widget):
     form.setVerticalSpacing(8)
     form.setLabelAlignment(Qt.AlignLeft | Qt.AlignVCenter)
     form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
+    form.setRowWrapPolicy(QFormLayout.WrapLongRows)
     return form
 
 
@@ -67,6 +68,7 @@ class FormPanel(QWidget):
         super().__init__(parent)
         self.setObjectName("FormPanel")
         self._loading = False
+        self._compact = False
         self.unique_count = 0
         lay = QVBoxLayout(self)
         lay.setContentsMargins(16, 16, 14, 16)
@@ -82,12 +84,39 @@ class FormPanel(QWidget):
         self._inspector.event.connect(self._on_inspect)
         self._inspect_timer = debounce(self, 350, self._inspect)
         self._list_dirty = True
+        self._sync()
+
+    def set_compact(self, compact):
+        if self._compact == compact:
+            return
+        self._compact = compact
+        self.layout().setContentsMargins(*((10, 10, 8, 10) if compact else (16, 16, 14, 16)))
+        self.layout().setSpacing(8 if compact else 12)
+        for card in (self.source_card, self.names_card, self.match_card, self.output_card):
+            card.layout().setContentsMargins(*((13, 11, 13, 13) if compact else (17, 15, 17, 18)))
+            card.layout().setSpacing(8 if compact else 12)
+        self.list_edit.setMinimumHeight(100 if compact else 120)
+        self.list_edit.setMaximumHeight(128 if compact else 16_777_215)
+        if compact:
+            self.separator.setFixedWidth(130)
+        else:
+            self.separator.setMinimumWidth(0)
+            self.separator.setMaximumWidth(16_777_215)
+        self._fit_list_stats()
+        self.import_btn.setText("Import" if compact else "Import file")
+        self.csv_row.layout().setDirection(QBoxLayout.TopToBottom if compact else QBoxLayout.LeftToRight)
+
+    def _fit_list_stats(self):
+        limit = 156 if self._compact else 16_777_215
+        self.list_stats.setMaximumWidth(limit)
+        self.list_stats.setWordWrap(self.list_stats.fontMetrics().horizontalAdvance(self.list_stats.text()) + 18 > limit)
 
     # ---- 1. source ----------------------------------------------------------------
 
     def _build_source(self):
         self.source_card = card = Card(1, "Search in")
-        self.source = PathField(PathField.FOLDER, "Choose a folder, paste a path, or drop one here")
+        self.source = PathField(PathField.FOLDER, "Choose or paste a folder…")
+        self.source.edit.setToolTip("Choose a folder, paste its path, or drop it here.")
         self.recursive = QCheckBox("Include sub-folders")
         card.body.addWidget(self.source)
         card.body.addWidget(self.recursive)
@@ -100,6 +129,7 @@ class FormPanel(QWidget):
     def _build_names(self):
         self.names_card = card = Card(2, "Names to find")
         self.list_stats = Chip("Empty")
+        self.list_stats.setAlignment(Qt.AlignCenter)
         card.add_to_header(self.list_stats)
 
         self.list_edit = ListEditor()
@@ -110,12 +140,17 @@ class FormPanel(QWidget):
         self.list_edit.fileDropped.connect(self.import_list)
         self.list_edit.textChanged.connect(self._on_list_text)
 
-        imp = button("Import file", "upload", "Small", tooltip="Load names from a .txt or .csv file")
-        imp.clicked.connect(lambda: self.import_list())
+        self.import_btn = button("Import file", "upload", "Small", tooltip="Load names from a .txt or .csv file")
+        self.import_btn.setAccessibleName("Import names from a file")
+        self.import_btn.clicked.connect(lambda: self.import_list())
         self.separator = combo(O.SEPARATORS)
+        self.separator.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.separator.setMinimumContentsLength(8)
         self.custom_sep = QLineEdit()
         self.custom_sep.setPlaceholderText("e.g. ::")
         self.custom_sep.setFixedWidth(70)
+        self.custom_row = QWidget()
+        self.custom_row.setLayout(hbox(label("Custom separator", "FieldLabel"), self.custom_sep, None))
 
         # CSV options only appear for tabular separators.
         self.header = QCheckBox("Header row")
@@ -126,10 +161,12 @@ class FormPanel(QWidget):
         self.csv_quotes = QCheckBox("Quoted values")
         self.csv_quotes.setToolTip('Treat "a, b" as one value')
         self.csv_row = QWidget()
-        self.csv_row.setLayout(hbox(label("Column", "FieldLabel"), self.column, 8, self.header, 8, self.csv_quotes, None))
+        self.csv_row.setLayout(hbox(hbox(label("Column", "FieldLabel"), self.column, None),
+                                    hbox(self.header, self.csv_quotes, None)))
 
         card.body.addWidget(self.list_edit, 1)
-        card.body.addLayout(hbox(imp, None, label("Split by", "FieldLabel"), self.separator, self.custom_sep))
+        card.body.addLayout(hbox(self.import_btn, None, label("Split by", "FieldLabel"), self.separator, spacing=6))
+        card.body.addWidget(self.custom_row)
         card.body.addWidget(self.csv_row)
 
         self.separator.currentIndexChanged.connect(self._on_list_option)
@@ -175,11 +212,13 @@ class FormPanel(QWidget):
                 self.list_stats.set(parts, None, "No duplicates")
             else:
                 self.list_stats.set("Empty")
+            self._fit_list_stats()
             self.names_card.set_done(self.unique_count > 0)
             self.stats_changed.emit()
         elif ev["type"] == "error" and "duplicate" not in ev["message"]:
             self.unique_count = 0
             self.list_stats.set("Can't read list", "danger", ev["message"])
+            self._fit_list_stats()
             self.names_card.set_done(False)
             self.stats_changed.emit()
 
@@ -200,7 +239,7 @@ class FormPanel(QWidget):
         card.body.addWidget(self.match_tokens)
 
         self.mode = combo(O.MATCH_MODES)
-        self.mode_example = label("", "Code")
+        self.mode_example = label("", "Code", wrap=True)
         self.target = combo(O.TARGETS)
         self.case = QCheckBox("Case-sensitive  (ABC ≠ abc)")
         self.duplicates = combo(O.DUPLICATES)
@@ -359,7 +398,7 @@ class FormPanel(QWidget):
     def _sync(self):
         """Keep dependent widgets, summaries and step checkmarks in line with the settings."""
         sep = self.separator.currentData()
-        self.custom_sep.setVisible(sep == "custom")
+        self.custom_row.setVisible(sep == "custom")
         self.csv_row.setVisible(sep in O.TABULAR_SEPARATORS)
 
         m, o = self.match_settings(), self.output_settings()

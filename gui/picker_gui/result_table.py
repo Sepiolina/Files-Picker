@@ -1,6 +1,6 @@
 """A filterable, sortable results table shared by the Compare, Snapshots and Find tabs."""
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtWidgets import QAbstractItemView, QFrame, QHeaderView, QTableView, QVBoxLayout, QWidget
 
 from .delegates import PathDelegate, StatusDelegate
@@ -14,12 +14,15 @@ class ResultTable(QWidget):
     selection_changed = Signal()
 
     def __init__(self, model, path_cols=(), status_col=None, stretch_col=1, sort=(0, Qt.AscendingOrder),
-                 with_search=True, placeholder="Filter results…", min_height=300, show_count=True, parent=None):
+                 with_search=True, placeholder="Filter results…", min_height=300, show_count=True, parent=None,
+                 *, min_stretch_width=0):
         super().__init__(parent)
         self.model = model
         self.proxy = FilterProxy()
         self.proxy.setSourceModel(model)
         self._status_of = None
+        self._stretch_column = stretch_col
+        self._min_stretch_width = min_stretch_width
 
         v = self.view = QTableView()
         v.setModel(self.proxy)
@@ -46,13 +49,18 @@ class ResultTable(QWidget):
         h = v.horizontalHeader()
         for c in range(model.columnCount()):
             h.setSectionResizeMode(c, QHeaderView.ResizeToContents)
-        h.setSectionResizeMode(stretch_col, QHeaderView.Stretch)
+        h.setSectionResizeMode(stretch_col, QHeaderView.Fixed if min_stretch_width else QHeaderView.Stretch)
+        if min_stretch_width:
+            v.setHorizontalScrollMode(QAbstractItemView.ScrollPerPixel)
+            h.resizeSection(stretch_col, min_stretch_width)
+            h.sectionResized.connect(self._fit_stretch_column)
+            v.viewport().installEventFilter(self)
         h.setSectionsClickable(True)
         h.setSortIndicatorShown(True)
         self._sort = tuple(sort)
         h.setSortIndicator(*self._sort)
         h.sortIndicatorChanged.connect(self._on_sort_indicator)
-        v.doubleClicked.connect(lambda _: self._emit_activated())
+        v.activated.connect(lambda _: self._emit_activated())
         v.selectionModel().selectionChanged.connect(lambda *_: self.selection_changed.emit())
 
         self.search = search_field(placeholder, lambda t: self.proxy.setFilterFixedString(t))
@@ -68,11 +76,27 @@ class ResultTable(QWidget):
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(10)
-        lay.addLayout(hbox(self.count, self.show_all, None, self.search))
+        toolbar = hbox(self.count, self.show_all, None, self.search)
+        toolbar.setStretchFactor(self.search, 1)
+        lay.addLayout(toolbar)
         lay.addWidget(panel, 1)
-        self.search.setFixedWidth(280)
+        self.search.setMaximumWidth(280)
+        self.search.setAccessibleName(placeholder.rstrip("…"))
         for sig in (self.proxy.rowsInserted, self.proxy.rowsRemoved, self.proxy.modelReset, self.proxy.layoutChanged):
             sig.connect(self._update_count)
+
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Resize and watched is self.view.viewport():
+            self._fit_stretch_column()
+        return super().eventFilter(watched, event)
+
+    def _fit_stretch_column(self, *_):
+        header = self.view.horizontalHeader()
+        current = header.sectionSize(self._stretch_column)
+        available = self.view.viewport().width() - (header.length() - current)
+        width = max(self._min_stretch_width, available)
+        if current != width:
+            header.resizeSection(self._stretch_column, width)
 
     def set_rows(self, rows, status_of=None):
         self._status_of = status_of
@@ -102,7 +126,7 @@ class ResultTable(QWidget):
         else:
             fn = self._status_of
             self.proxy.set_predicate(lambda r: fn(r) == status)
-            self.show_all.setText(f"Showing only {label or status} — show all")
+            self.show_all.setText(f"{label or status} · Show all")
             self.show_all.show()
         self._update_count()
 

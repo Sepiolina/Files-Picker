@@ -90,6 +90,32 @@ class CompareLayoutTests(unittest.TestCase):
         self.assertEqual(self.page.result_paths["B"].toolTip(), str(self.a))
         self.assertFalse(self.page.input_note.isVisibleTo(self.page))
 
+    def test_comparison_controls_remain_visible_while_resizing(self):
+        for width, height in ((720, 520), (800, 600), (1024, 768), (1440, 900)):
+            with self.subTest(width=width, height=height):
+                self.window.resize(width, height)
+                for _ in range(3):
+                    self.app.processEvents()
+                self.assertEqual((self.window.width(), self.window.height()), (width, height))
+                collapsed = self.page.setup_btn.isVisibleTo(self.page)
+                if collapsed:
+                    self.assertFalse(self.page.controls.isVisibleTo(self.page))
+                    self.page.setup_btn.click()
+                    self.app.processEvents()
+                for widget in (self.page.path_a, self.page.path_b, self.page.mode, self.page.by_name,
+                               self.page.skip_hidden, self.page.compare_btn):
+                    self.assertTrue(widget.isVisibleTo(self.page))
+                    rect = self.window.rect()
+                    self.assertTrue(rect.contains(widget.mapTo(self.window, widget.rect().topLeft())))
+                    self.assertTrue(rect.contains(widget.mapTo(self.window, widget.rect().bottomRight())))
+                if collapsed:
+                    self.page.setup_btn.click()
+                    self.app.processEvents()
+                view = self.page.table.view
+                self.assertGreaterEqual(view.columnWidth(1), 160)
+                first_row = view.visualRect(self.page.table.proxy.index(0, 0))
+                self.assertTrue(view.viewport().visibleRegion().contains(first_row.bottomRight()))
+
 
 if __name__ == "__main__":
     unittest.main()

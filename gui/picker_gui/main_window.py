@@ -1,16 +1,15 @@
 """
-Main window: a frameless window whose custom title bar also holds the app's
-navigation, so there is a single, seamless bar at the top:
-
-    [F] File Picker │ [▶ Run] [⟲ History 12]            [☀]  [—][▢][✕]
+Main window: a frameless window with navigation in the title bar. The tabs
+move to a full-width row on narrower windows.
 
 Settings are saved automatically (debounced) and on close; the window opens
 exactly as it was left, including the name list and maximized state.
 """
 
-from PySide6.QtCore import QByteArray, Qt
+from PySide6.QtCore import QByteArray, QSize, Qt
 from PySide6.QtGui import QActionGroup, QKeySequence, QPixmap, QShortcut
-from PySide6.QtWidgets import QApplication, QFrame, QMenu, QMessageBox, QStackedWidget, QToolButton, QVBoxLayout
+from PySide6.QtWidgets import (QApplication, QFrame, QMenu, QMessageBox, QSizePolicy, QStackedWidget, QToolButton,
+                               QVBoxLayout)
 
 from . import fscore, icons, theme
 from .compare_page import ComparePage
@@ -23,7 +22,7 @@ from .settings_dialog import ScanSettingsDialog, apply_scan_settings
 from .snapshot_page import SnapshotPage
 from .space_page import SpacePage
 from .widgets import NavTabs, debounce, set_prop
-from .window_chrome import CustomTitleBar, FramelessWindow
+from .window_chrome import IS_WINDOWS, USE_NATIVE_FRAME, CustomTitleBar, FramelessWindow
 
 PAGES = [("run", "Run", "play"), ("compare", "Compare", "compare"), ("snapshots", "Snapshots", "camera"),
          ("duplicates", "Duplicates", "layers"), ("space", "Space", "grid"), ("find", "Find", "search"),
@@ -38,8 +37,7 @@ class MainWindow(FramelessWindow):
         self.store = store
         self._close_after_file_list = False
         self.setWindowTitle("File Picker")
-        self.resize(1280, 820)
-        self.setMinimumSize(1040, 680)
+        self.setMinimumSize(720, 520)
 
         settings = store.load_settings()
         self.ui = settings["ui"]
@@ -56,6 +54,8 @@ class MainWindow(FramelessWindow):
                              "duplicates": self.duplicates_page, "space": self.space_page, "find": self.find_page,
                              "history": self.history_page}
         self.pages = QStackedWidget()
+        # An inactive page's layout hint should not constrain the shared window.
+        self.pages.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
         for key, _, _ in PAGES:
             self.pages.addWidget(self.page_widgets[key])
 
@@ -68,9 +68,10 @@ class MainWindow(FramelessWindow):
         self.theme_btn = QToolButton()
         self.theme_btn.setObjectName("IconButton")
         self.theme_btn.setToolTip("Appearance")
+        self.theme_btn.setAccessibleName("Appearance")
         self.theme_btn.setPopupMode(QToolButton.InstantPopup)
         self.theme_btn.setCursor(Qt.PointingHandCursor)
-        self.theme_btn.setFocusPolicy(Qt.NoFocus)
+        self.theme_btn.setFocusPolicy(Qt.TabFocus)
         menu = QMenu(self.theme_btn)
         group = QActionGroup(menu)
         self.theme_actions = {}
@@ -83,8 +84,9 @@ class MainWindow(FramelessWindow):
         self.scan_btn = QToolButton()
         self.scan_btn.setObjectName("IconButton")
         self.scan_btn.setToolTip("Scan options: ignore rules, cloud files, engine")
+        self.scan_btn.setAccessibleName("Scan options")
         self.scan_btn.setCursor(Qt.PointingHandCursor)
-        self.scan_btn.setFocusPolicy(Qt.NoFocus)
+        self.scan_btn.setFocusPolicy(Qt.TabFocus)
         self.scan_btn.clicked.connect(self.open_scan_settings)
         self.title_bar.right.addWidget(self.scan_btn)
         self.title_bar.right.addWidget(self.theme_btn)
@@ -92,7 +94,7 @@ class MainWindow(FramelessWindow):
 
         # Frame: 1px border on macOS/Linux (Windows draws its own border + shadow)
         self.frame = QFrame()
-        self.frame.setObjectName("WindowFrame" if not self._is_windows_chrome() else "Root")
+        self.frame.setObjectName("Root" if IS_WINDOWS or USE_NATIVE_FRAME else "WindowFrame")
         lay = QVBoxLayout(self.frame)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
@@ -128,13 +130,13 @@ class MainWindow(FramelessWindow):
         self.snapshot_page.restore(self.ui.get("snapshots", {}))
         self.find_page.restore(self.ui.get("find", {}))
         self.nav.tabs["snapshots"].set_badge(len(self.snapshot_page.snaps.list()))
-        if self.ui.get("geometry"):
-            self.restoreGeometry(QByteArray.fromBase64(self.ui["geometry"].encode()))
+        self._restore_window_geometry()
         if self.ui.get("splitter"):
             self.run_page.splitter.restoreState(QByteArray.fromBase64(self.ui["splitter"].encode()))
         self._sync_theme_ui(self.ui.get("theme", "system"))
         self._update_history_count(len(store.history()))
         self.show_page(self.ui.get("page", "run"))
+        self.pages.currentWidget().setFocus(Qt.OtherFocusReason)
 
         # Follow the OS when the theme is "system"
         try:
@@ -142,11 +144,6 @@ class MainWindow(FramelessWindow):
                 lambda _: self.ui.get("theme", "system") == "system" and self.set_theme("system"))
         except AttributeError:
             pass
-
-    @staticmethod
-    def _is_windows_chrome():
-        from .window_chrome import IS_WINDOWS, USE_NATIVE_FRAME
-        return IS_WINDOWS or USE_NATIVE_FRAME
 
     # ---- navigation & theme ---------------------------------------------------------
 
@@ -196,6 +193,22 @@ class MainWindow(FramelessWindow):
         self.run_page.start("export")
 
     # ---- persistence --------------------------------------------------------------------
+
+    def _restore_window_geometry(self):
+        saved = self.ui.get("geometry")
+        if isinstance(saved, str) and self.restoreGeometry(QByteArray.fromBase64(saved.encode("ascii", "replace"))):
+            return
+
+        default = QSize(1280, 820)
+        screen = self.screen()
+        if screen is None:
+            self.resize(default)
+            return
+        available = screen.availableGeometry().size()
+        if USE_NATIVE_FRAME:
+            self.create()
+            available -= self.frameGeometry().size() - self.size()
+        self.resize(default.boundedTo(available))
 
     def save_settings(self):
         self.ui["compare"] = self.compare_page.state()

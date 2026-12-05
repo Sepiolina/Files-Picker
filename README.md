@@ -39,6 +39,8 @@ It runs on **Windows, macOS and Linux**, works with local folders and whole driv
 | **Find** | `Ctrl+6` | Search a folder or drive by describing the file. Typos and synonyms are fine. |
 | **History** | `Ctrl+7` | Review every export, reload its settings or run it again. |
 
+In narrow windows, the tabs move below the title bar. The same keyboard shortcuts work at every width.
+
 Also included: previews of pictures and text, `.gitignore`-style ignore rules, skipping of online-only cloud files (OneDrive, iCloud), HTML and PDF reports, light and dark themes, and a command-line mode.
 
 ## Download

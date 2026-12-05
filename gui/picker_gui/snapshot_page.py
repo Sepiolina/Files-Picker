@@ -13,8 +13,8 @@ from datetime import datetime
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFileDialog, QFrame, QListWidget,
-                               QListWidgetItem, QMenu, QMessageBox, QProgressBar, QSizePolicy, QSplitter, QStackedWidget,
-                               QStyle, QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget)
+                               QListWidgetItem, QMenu, QMessageBox, QProgressBar, QScrollArea, QSizePolicy, QSplitter,
+                               QStackedWidget, QStyle, QStyledItemDelegate, QStyleOptionViewItem, QVBoxLayout, QWidget)
 
 from . import charts, fscore as F, report as R, theme
 from .delegates import PathDelegate
@@ -198,6 +198,8 @@ class SnapshotPage(QWidget):
         self._token = 0
         self._counts = {}       # kind -> number of changes (all of them, not just the rows in the table)
         self._last_diff = None  # (diff, old snapshot id, new snapshot id) behind the table
+        self._compact = None
+        self._desktop_sizes = [328, 840]
 
         # ================= left column: start a scan, browse the history =================
         self.path = PathField(PathField.FOLDER, "Folder to scan")
@@ -251,6 +253,8 @@ class SnapshotPage(QWidget):
         self.list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._list_menu)
         self.list.currentItemChanged.connect(self._user_selected)
+        self.list.itemClicked.connect(lambda _: self._show_compact_pane("changes"))
+        self.list.itemActivated.connect(lambda _: self._show_compact_pane("changes"))
         self.history_hint = label("Your scans will appear here.", "Hint")
         self.history_hint.setAlignment(Qt.AlignCenter)
 
@@ -262,9 +266,9 @@ class SnapshotPage(QWidget):
         hl.addWidget(self.list, 1)
         hl.addWidget(self.history_hint)
 
-        side = QWidget()
+        side = self.side = QWidget()
         side.setMinimumWidth(290)
-        side.setMaximumWidth(460)
+        self._full_side_width = side.maximumWidth()
         sl = QVBoxLayout(side)
         sl.setContentsMargins(0, 0, 0, 0)
         sl.setSpacing(12)
@@ -291,8 +295,10 @@ class SnapshotPage(QWidget):
 
         self.baseline = QComboBox()
         self.baseline.setAccessibleName("Compare with")
-        self.baseline.setMinimumWidth(190)
+        self.baseline.setMinimumWidth(168)
+        self.baseline.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.baseline.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.baseline.currentTextChanged.connect(self.baseline.setToolTip)
         self.baseline.activated.connect(lambda _: self._load_diff())
         self.history_btn = button("", "history", tooltip="Chart this folder's file count and size over time")
         self.history_btn.setAccessibleName("Toggle scan history chart")
@@ -329,7 +335,7 @@ class SnapshotPage(QWidget):
         self.trend_panel.hide()
 
         self.changes = ResultTable(ChangeModel(), status_col=0, stretch_col=1, sort=(0, Qt.AscendingOrder),
-                                   placeholder="Filter changes…", min_height=220)
+                                   placeholder="Filter changes…", min_height=140, min_stretch_width=150)
         self.changes.view.setItemDelegateForColumn(1, ChangePathDelegate(self.changes.view))
         self.changes.activated.connect(self._reveal_change)
         self.preview = PreviewPanel()
@@ -338,7 +344,7 @@ class SnapshotPage(QWidget):
         self.changes.layout().itemAt(0).layout().insertWidget(0, label("File changes", "SectionTitle"))
         self.changes.search.setMinimumWidth(120)
         self.changes.search.setMaximumWidth(220)
-        self.note = label("", "Muted", wrap=True)
+        self.note = ElidedLabel("", Qt.ElideRight, "Muted")
         self.diff_empty = EmptyState("", "", "compare")
         empty_panel = Panel()
         empty_panel.lay.addWidget(self.diff_empty)
@@ -355,7 +361,7 @@ class SnapshotPage(QWidget):
         scan_header = hbox(title_box, self.reveal_btn, self.file_list_btn, self.again_btn, self.delete_btn)
         scan_header.setStretch(0, 1)
         scan_details.lay.addLayout(scan_header)
-        details = QWidget()
+        details = self.details = QWidget()
         dl = QVBoxLayout(details)
         dl.setContentsMargins(0, 0, 0, 0)
         dl.setSpacing(12)
@@ -371,6 +377,13 @@ class SnapshotPage(QWidget):
         dl.addWidget(self.note)
         dl.addWidget(self.trend_panel)
         dl.addWidget(self.results, 1)
+        detail_scroll = QScrollArea()
+        detail_scroll.setObjectName("Scroll")
+        detail_scroll.setFrameShape(QFrame.NoFrame)
+        detail_scroll.setWidgetResizable(True)
+        detail_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        detail_scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
+        detail_scroll.setWidget(details)
 
         self.stack = QStackedWidget()
         self.empty = EmptyState(
@@ -378,11 +391,11 @@ class SnapshotPage(QWidget):
             "Scan a folder to log every file in it and its sub-folders. Scan it again any time to see what changed.",
             "camera")
         self.stack.addWidget(self.empty)
-        self.stack.addWidget(details)
+        self.stack.addWidget(detail_scroll)
         self.path.changed.connect(self._sync_empty)
         self._sync_empty()
 
-        split = QSplitter(Qt.Horizontal)
+        split = self.split = QSplitter(Qt.Horizontal)
         split.setObjectName("SnapshotSplit")
         split.setStyleSheet("QSplitter#SnapshotSplit::handle { background: transparent; }")
         split.setHandleWidth(12)
@@ -391,20 +404,59 @@ class SnapshotPage(QWidget):
         split.addWidget(self.stack)
         split.setStretchFactor(0, 0)
         split.setStretchFactor(1, 1)
-        split.setSizes([328, 840])
+        split.setSizes(self._desktop_sizes)
+        split.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Ignored)
+
+        self.pane_switch = Segmented([("scans", "Scans"), ("changes", "Changes")])
+        self.pane_switch.setValue("scans")
+        self.pane_switch.changed.connect(self._show_compact_pane)
 
         self.banner = Banner()
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(28, 24, 28, 24)
+        lay = self.page_layout = QVBoxLayout(self)
         lay.setSpacing(14)
         heading = QVBoxLayout()
         heading.setSpacing(2)
         heading.addWidget(label("Snapshots", "H1"))
         heading.addWidget(label("Save a folder’s file list and compare it with earlier scans.", "Muted"))
-        lay.addLayout(heading)
+        lay.addLayout(hbox(heading, None, self.pane_switch))
         lay.addWidget(self.banner)
         lay.addWidget(split, 1)
         self.refresh()
+        self._reflow()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._reflow()
+
+    def _reflow(self):
+        detail_width = self.details.minimumSizeHint().width() + self.style().pixelMetric(QStyle.PM_ScrollBarExtent)
+        desktop_width = 56 + self.side.minimumWidth() + self.split.handleWidth() + detail_width
+        compact = self.width() < max(1000, desktop_width)
+        if compact == self._compact:
+            return
+        if compact and self._compact is False:
+            self._desktop_sizes = self.split.sizes()
+        self._compact = compact
+        margins = (16, 14, 16, 16) if compact else (28, 24, 28, 24)
+        self.page_layout.setContentsMargins(*margins)
+        self.pane_switch.setVisible(compact)
+        self.side.setMaximumWidth(self._full_side_width if compact else 460)
+        self.stack.setMinimumWidth(0 if compact else detail_width)
+        padding = (13, 9, 13, 9) if compact else (17, 13, 17, 15)
+        for tile in self.tiles.values():
+            tile.layout().setContentsMargins(*padding)
+        if compact:
+            self._show_compact_pane(self.pane_switch.value())
+        else:
+            self.side.show()
+            self.stack.show()
+            self.split.setSizes(self._desktop_sizes)
+
+    def _show_compact_pane(self, pane):
+        if self._compact:
+            self.pane_switch.setValue(pane)
+            self.side.setVisible(pane == "scans")
+            self.stack.setVisible(pane == "changes")
 
     def _sync_empty(self, *_):
         """The empty-state button first asks for a folder, then starts the scan."""
@@ -532,6 +584,7 @@ class SnapshotPage(QWidget):
             self.baseline.addItem("No earlier scan")
         self.baseline.setEnabled(bool(same))
         self.baseline.blockSignals(False)
+        self.baseline.setToolTip(self.baseline.currentText())
         self._draw_trend()
         self._load_diff()
 
@@ -647,6 +700,7 @@ class SnapshotPage(QWidget):
             self.banner.show_message("danger", "Choose a folder to scan first")
             return
         self.banner.hide()
+        self._show_compact_pane("scans")
         hashed, hidden = self.hashed.isChecked(), self.skip_hidden.isChecked()
         self.worker = Worker(lambda cancel, prog: self.snaps.scan_and_save(folder, hashed, hidden, cancel, prog), self)
         self.worker.progress.connect(lambda p: self.status.setText(describe(p)))
@@ -682,6 +736,7 @@ class SnapshotPage(QWidget):
                 self._files[meta["prev"]] = res["prev_files"]
             self._files[meta["id"]] = res["files"]
         self.refresh(select_id=meta["id"])
+        self._show_compact_pane("changes")
         s = meta.get("summary")
         slow = (f"The fast scanner stopped ({meta['engine_error']}), so this scan used the slower built-in one. "
                 if meta.get("engine_error") else "")

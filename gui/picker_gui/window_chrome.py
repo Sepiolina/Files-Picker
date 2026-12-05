@@ -35,16 +35,17 @@ Escape hatch: set FILEPICKER_NATIVE_FRAME=1 to use the normal OS title bar.
 import os
 import sys
 
-from PySide6.QtCore import QEvent, QRect, Qt, Signal
-from PySide6.QtGui import QColor, QCursor, QPainter
-from PySide6.QtWidgets import (QAbstractButton, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
-                               QMainWindow, QWidget)
+from PySide6.QtCore import QEvent, QRect, QRectF, Qt, Signal
+from PySide6.QtGui import QColor, QCursor, QPainter, QPen
+from PySide6.QtWidgets import (QAbstractButton, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+                               QMainWindow, QSizePolicy, QWidget)
 
 from . import icons, theme
 
 IS_WINDOWS = sys.platform == "win32"
 USE_NATIVE_FRAME = os.environ.get("FILEPICKER_NATIVE_FRAME") == "1"
 RESIZE_BORDER = 6  # logical px from the window edge that resize
+NAV_ROW_H = 36
 
 
 # --------------------------------------------------------------------------- #
@@ -86,10 +87,14 @@ class TitleBarButton(QAbstractButton):
         super().__init__(parent)
         self.kind = kind  # "minimize" | "maximize" | "close"
         self.setFixedSize(46, theme.TITLEBAR_H)
-        self.setFocusPolicy(Qt.NoFocus)
-        self.setToolTip({"minimize": "Minimize", "maximize": "Maximize", "close": "Close"}[kind])
+        self.setFocusPolicy(Qt.TabFocus)
+        self.set_label({"minimize": "Minimize", "maximize": "Maximize", "close": "Close"}[kind])
         self._hover = False
         self._pressed = False
+
+    def set_label(self, text):
+        self.setToolTip(text)
+        self.setAccessibleName(text)
 
     # Hover/press can be set from outside: on Windows the maximize button is a
     # native "non-client" area (for Snap Layouts) so Qt never sees the mouse there.
@@ -130,6 +135,11 @@ class TitleBarButton(QAbstractButton):
         y = (self.height() - 14) // 2
         p.setOpacity(1.0 if self.window().isActiveWindow() or self._hover else 0.55)
         p.drawPixmap(x, y, pm)
+        if self.hasFocus():
+            p.setOpacity(1.0)
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setPen(QPen(theme.qcolor("accent"), 1.5))
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(5, 6, -5, -6), 6, 6)
 
 
 class CustomTitleBar(QWidget):
@@ -143,6 +153,7 @@ class CustomTitleBar(QWidget):
         super().__init__(parent)
         self.setObjectName("TitleBar")
         self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.setFixedHeight(theme.TITLEBAR_H)
         self._window = window
 
@@ -151,10 +162,15 @@ class CustomTitleBar(QWidget):
         self.icon.setScaledContents(True)
         self.title = QLabel(title)
         self.title.setObjectName("AppTitle")
-        divider = QFrame()
-        divider.setObjectName("TitleDivider")
+        self._divider = QFrame()
+        self._divider.setObjectName("TitleDivider")
+        divider_policy = self._divider.sizePolicy()
+        divider_policy.setRetainSizeWhenHidden(True)
+        self._divider.setSizePolicy(divider_policy)
 
-        self.center = QHBoxLayout()
+        self._navigation = QWidget()
+        self.center = QHBoxLayout(self._navigation)
+        self.center.setContentsMargins(0, 0, 0, 0)
         self.center.setSpacing(2)
         self.right = QHBoxLayout()
         self.right.setSpacing(4)
@@ -172,22 +188,65 @@ class CustomTitleBar(QWidget):
         for b in (self.min_button, self.max_button, self.close_button):
             controls.addWidget(b)
 
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(14, 0, 0, 0)
-        lay.setSpacing(0)
-        lay.addWidget(self.icon)
-        lay.addSpacing(10)
-        lay.addWidget(self.title)
-        lay.addSpacing(16)
-        lay.addWidget(divider)
-        lay.addSpacing(12)
-        lay.addLayout(self.center)
-        lay.addStretch(1)
-        lay.addLayout(self.right)
-        lay.addSpacing(8)
-        lay.addWidget(self.controls, 0, Qt.AlignTop)
-
         self.controls.setVisible(not USE_NATIVE_FRAME)
+
+        self._identity = QWidget()
+        leading = QHBoxLayout(self._identity)
+        leading.setContentsMargins(14, 0, 12, 0)
+        leading.setSpacing(0)
+        leading.addWidget(self.icon)
+        leading.addSpacing(10)
+        leading.addWidget(self.title)
+        leading.addSpacing(16)
+        leading.addWidget(self._divider)
+
+        self._actions = QWidget()
+        trailing = QHBoxLayout(self._actions)
+        trailing.setContentsMargins(0, 0, 0, 0)
+        trailing.setSpacing(0)
+        trailing.addLayout(self.right)
+        trailing.addSpacing(8)
+        trailing.addWidget(self.controls, 0, Qt.AlignTop)
+
+        self._layout = QGridLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setSpacing(0)
+        self._layout.setRowMinimumHeight(0, theme.TITLEBAR_H)
+        self._layout.setColumnStretch(2, 1)
+        self._layout.addWidget(self._identity, 0, 0)
+        self._layout.addWidget(self._navigation, 0, 1)
+        self._layout.addWidget(self._actions, 0, 3)
+        self._wrapped = False
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._position_navigation()
+
+    def event(self, event):
+        result = super().event(event)
+        if event.type() == QEvent.LayoutRequest and hasattr(self, "_wrapped"):
+            self._position_navigation()
+        return result
+
+    def _position_navigation(self):
+        margins = self.center.contentsMargins()
+        nav_width = self.center.sizeHint().width() - margins.left() - margins.right()
+        required = self._identity.sizeHint().width() + nav_width + self._actions.sizeHint().width() + 16
+        wrapped = self.width() < required
+        if wrapped == self._wrapped:
+            return
+
+        self._wrapped = wrapped
+        self._layout.removeWidget(self._navigation)
+        if wrapped:
+            self.center.setContentsMargins(14, 0, 14, 0)
+            self._layout.addWidget(self._navigation, 1, 0, 1, 4, Qt.AlignLeft)
+        else:
+            self.center.setContentsMargins(0, 0, 0, 0)
+            self._layout.addWidget(self._navigation, 0, 1)
+        self._divider.setVisible(not wrapped)
+        self._layout.setRowMinimumHeight(1, NAV_ROW_H if wrapped else 0)
+        self.setFixedHeight(theme.TITLEBAR_H + (NAV_ROW_H if wrapped else 0))
 
     def set_icon(self, pixmap):
         self.icon.setPixmap(pixmap)
@@ -312,7 +371,7 @@ class FramelessWindow(QMainWindow):
         if e.type() == QEvent.WindowStateChange:
             self.maximized_changed.emit(self.isMaximized())
             if self.title_bar:
-                self.title_bar.max_button.setToolTip("Restore" if self.isMaximized() else "Maximize")
+                self.title_bar.max_button.set_label("Restore" if self.isMaximized() else "Maximize")
                 self.title_bar.max_button.update()
             self._place_grips()
         elif e.type() == QEvent.ActivationChange and self.title_bar:

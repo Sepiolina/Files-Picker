@@ -13,15 +13,15 @@ from datetime import datetime
 
 from PySide6.QtCore import QFile, Qt, Signal
 from PySide6.QtGui import QFont
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame, QHeaderView, QMessageBox,
-                               QProgressBar, QScrollArea, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox, QFrame, QHeaderView, QMenu, QMessageBox,
+                               QProgressBar, QScrollArea, QSizePolicy, QStackedWidget, QTreeWidget, QTreeWidgetItem, QVBoxLayout,
                                QWidget)
 
 from . import charts, fscore as F, report as R
 from .jobs import Worker, describe
 from .preview import PreviewPanel, attach_preview
 from .util import fmt_duration, fmt_int, fmt_size, reveal, scan_note
-from .widgets import Banner, EmptyState, Panel, PathField, StatTile, button, hbox, label, search_field
+from .widgets import Banner, ElidedLabel, EmptyState, Panel, PathField, StatTile, button, hbox, label, search_field
 
 MIN_SIZES = [(1, "Any size"), (1 << 10, "1 KB or more"), (100 << 10, "100 KB or more"), (1 << 20, "1 MB or more"),
              (10 << 20, "10 MB or more")]
@@ -70,15 +70,16 @@ class DuplicatesPage(QWidget):
 
         # ---- controls ----------------------------------------------------------------
         self.path = PathField(PathField.FOLDER, "Folder to search for duplicate files")
+        self.path.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.path.changed.connect(lambda _=None: self.changed.emit())
         self.min_size = QComboBox()
         for value, text in MIN_SIZES:
             self.min_size.addItem(text, value)
         self.min_size.setToolTip("Ignore small files — they rarely matter for disk space")
         self.min_size.activated.connect(lambda _: self.changed.emit())
-        self.skip_hidden = QCheckBox("Skip hidden && system files")
+        self.skip_hidden = QCheckBox("Skip hidden / system")
         self.skip_hidden.setChecked(True)
-        self.options_btn = button("Ignore rules && scan options…", kind="Link")
+        self.options_btn = button("Scan options…", kind="Link", tooltip="Ignore rules and scan options")
         self.options_btn.clicked.connect(self.settings_requested.emit)
         self.find_btn = button("Find duplicates", "layers", "Primary")
         self.find_btn.setProperty("large", True)
@@ -88,9 +89,10 @@ class DuplicatesPage(QWidget):
         self.find_btn.clicked.connect(self.start)
         self.cancel_btn.clicked.connect(lambda: self.worker and self.worker.cancel())
 
-        controls = Panel(margins=(18, 16, 18, 16))
-        controls.lay.setSpacing(12)
-        controls.lay.addWidget(label("Folder", "FieldLabel"))
+        controls = Panel(margins=(14, 10, 14, 10))
+        controls.lay.setSpacing(8)
+        self.folder_label = label("Folder", "FieldLabel")
+        controls.lay.addWidget(self.folder_label)
         controls.lay.addWidget(self.path)
         controls.lay.addLayout(hbox(label("Only files", "FieldLabel"), self.min_size, 8, self.skip_hidden, 4,
                                     self.options_btn, None, self.cancel_btn, self.find_btn, spacing=10))
@@ -99,9 +101,11 @@ class DuplicatesPage(QWidget):
         self.progress.setTextVisible(False)
         self.status = label("", "Hint")
         self.banner = Banner()
+        self.summary = ElidedLabel("", Qt.ElideRight, "Hint")
+        self.summary.hide()
 
         # ---- results ---------------------------------------------------------------------
-        self.t_groups, self.t_extra = StatTile("Duplicate groups", "layers"), StatTile("Extra copies")
+        self.t_groups, self.t_extra = StatTile("Duplicate groups"), StatTile("Extra copies")
         self.t_wasted, self.t_scanned = StatTile("Wasted space"), StatTile("Files scanned")
         tiles = hbox(self.t_groups, self.t_extra, self.t_wasted, self.t_scanned, spacing=12)
         for i in range(4):
@@ -124,13 +128,23 @@ class DuplicatesPage(QWidget):
         chart_panel.lay.itemAt(0).layout().setStretch(0, 2)
         chart_panel.lay.itemAt(0).layout().setStretch(2, 5)
 
+        self.chart_scroll = QScrollArea()
+        self.chart_scroll.setWidget(chart_panel)
+        self.chart_scroll.setWidgetResizable(True)
+        self.chart_scroll.setFrameShape(QFrame.NoFrame)
+        self.chart_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.chart_scroll.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
+
         self.filter = search_field("Filter by name or folder…", self._apply_filter)
-        self.filter.setFixedWidth(260)
-        self.keep_btns = [button(text, kind="Small") for text in ("Keep newest", "Keep oldest", "Keep shortest path")]
-        for b, mode in zip(self.keep_btns, ("newest", "oldest", "shortest")):
-            b.clicked.connect(lambda _=False, m=mode: self._auto_select(m))
-        self.clear_btn = button("Clear", kind="Small")
-        self.clear_btn.clicked.connect(lambda: self._auto_select(None))
+        self.keep_btn = button("Choose copies")
+        keep_menu = QMenu(self.keep_btn)
+        for mode, text in (("newest", "Keep newest"), ("oldest", "Keep oldest"),
+                           ("shortest", "Keep shortest path"), (None, "Clear selection")):
+            keep_menu.addAction(text, lambda m=mode: self._auto_select(m))
+        self.keep_btn.setMenu(keep_menu)
+        self.chart_btn = button("Charts", "grid", tooltip="Show the duplicate space charts")
+        self.chart_btn.setCheckable(True)
+        self.chart_btn.toggled.connect(self._sync_charts)
         self.selected_label = label("Nothing selected", "Hint")
         self.trash_btn = button("Move selected to Trash", "trash", "Danger")
         self.trash_btn.setEnabled(False)
@@ -146,7 +160,7 @@ class DuplicatesPage(QWidget):
         self.tree.setAlternatingRowColors(False)
         self.tree.setFrameShape(QFrame.NoFrame)
         self.tree.setSelectionMode(QAbstractItemView.SingleSelection)
-        self.tree.setMinimumHeight(340)
+        self.tree.setMinimumHeight(73)
         h = self.tree.header()
         h.setStretchLastSection(False)
         h.setSectionResizeMode(0, QHeaderView.Stretch)
@@ -154,45 +168,43 @@ class DuplicatesPage(QWidget):
             h.setSectionResizeMode(c, QHeaderView.ResizeToContents)
         h.setSectionResizeMode(3, QHeaderView.Interactive)
         self.tree.setColumnWidth(3, 220)
+        self._narrow = False
         self.tree.itemChanged.connect(self._item_changed)
         self.tree.currentItemChanged.connect(self._current_changed)
         self.tree.itemDoubleClicked.connect(lambda item, _: self._reveal(item))
 
         tree_panel = Panel(margins=(0, 0, 0, 8))
         tree_panel.lay.addWidget(self.tree)
-        results = QWidget()
+        self.results = results = QWidget()
         rl = QVBoxLayout(results)
         rl.setContentsMargins(0, 0, 0, 0)
         rl.setSpacing(10)
         self.preview = PreviewPanel()
         self.preview_wrap, self.preview_btn = attach_preview(tree_panel, self.preview)
-        rl.addLayout(hbox(label("Choose what to remove:", "Hint"), *self.keep_btns, self.clear_btn, None,
-                          self.filter, self.preview_btn, self.report_btn, spacing=8))
         rl.addWidget(self.preview_wrap, 1)
         rl.addLayout(hbox(self.selected_label, None, self.trash_btn))
         self.note = label("Items go to your Trash / Recycle Bin, so they can be restored. "
-                          "Each group always keeps at least one copy.  Double-click a file to show it in your file manager.",
+                          "Each group always keeps at least one copy. Double-click a file to show it in your file manager.",
                           "Hint", wrap=True)
 
         content = QWidget()
         content.setObjectName("Workspace")
         content.setAttribute(Qt.WA_StyledBackground, True)
         cl = QVBoxLayout(content)
-        cl.setContentsMargins(0, 0, 6, 0)
-        cl.setSpacing(14)
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(10)
         cl.addLayout(tiles)
-        cl.addWidget(chart_panel)
-        cl.addWidget(results)
+        cl.addWidget(self.summary)
+        toolbar = hbox(self.filter, self.keep_btn, self.preview_btn, self.chart_btn, self.report_btn)
+        toolbar.setStretch(0, 1)
+        cl.addLayout(toolbar)
+        cl.addWidget(self.chart_scroll, 1)
+        cl.addWidget(results, 1)
         cl.addWidget(self.note)
-        scroll = QScrollArea()
-        scroll.setObjectName("Scroll")
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.NoFrame)
-        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
-        scroll.setWidget(content)
+        self._compact = None
 
         self.stack = QStackedWidget()
+        self.stack.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
         self.empty = EmptyState(
             "Find duplicate files",
             "Pick a folder and File Picker finds files with identical content — even when the names differ — "
@@ -200,7 +212,7 @@ class DuplicatesPage(QWidget):
         self.stack.addWidget(self.empty)
         self.path.changed.connect(self._sync_empty)
         self._sync_empty()
-        self.stack.addWidget(scroll)
+        self.stack.addWidget(content)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(28, 24, 28, 24)
@@ -208,7 +220,8 @@ class DuplicatesPage(QWidget):
         heading = QVBoxLayout()
         heading.setSpacing(2)
         heading.addWidget(label("Duplicates", "H1"))
-        heading.addWidget(label("Find identical files and reclaim the space they waste.", "Muted"))
+        self.subtitle = label("Find identical files and reclaim the space they waste.", "Muted")
+        heading.addWidget(self.subtitle)
         lay.addLayout(heading)
         lay.addWidget(controls)
         lay.addWidget(self.progress)
@@ -217,6 +230,42 @@ class DuplicatesPage(QWidget):
         lay.addWidget(self.stack, 1)
         self.progress.hide()
         self.status.hide()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        compact = event.size().height() < 760
+        margins = (16, 12, 16, 12) if compact else (28, 24, 28, 24)
+        self.layout().setContentsMargins(*margins)
+        self.layout().setSpacing(8 if compact else 14)
+        self.subtitle.setVisible(not compact)
+        banner_margins = (12, 5, 6, 5) if compact else (14, 12, 8, 12)
+        self.banner.layout().setContentsMargins(*banner_margins)
+        self.folder_label.setVisible(not compact)
+        narrow = event.size().width() < 900
+        preview_margins = (10, 8, 10, 8) if narrow else (16, 14, 16, 16)
+        self.preview.lay.setContentsMargins(*preview_margins)
+        self.preview.lay.setSpacing(4 if narrow else 8)
+        if narrow != self._narrow:
+            self.tree.setColumnWidth(3, 140 if narrow else 220)
+            self._narrow = narrow
+        short = event.size().height() < 620
+        self.summary.setVisible(short)
+        for tile in (self.t_groups, self.t_extra, self.t_wasted, self.t_scanned):
+            tile.setVisible(not short)
+        if compact != self._compact:
+            self._compact = compact
+            self.chart_btn.setChecked(not compact)
+            self._sync_charts()
+
+    def _sync_charts(self):
+        show_charts = self.chart_btn.isChecked()
+        self.chart_scroll.setVisible(show_charts)
+        self.chart_scroll.setMaximumHeight(16777215 if self._compact else 220)
+        show_files = not (self._compact and show_charts)
+        self.results.setVisible(show_files)
+        for control in (self.filter, self.keep_btn, self.preview_btn):
+            control.setEnabled(show_files)
+        self.note.setVisible(show_files and not self._compact)
 
     def _sync_empty(self, *_):
         """The empty-state button first asks for a folder, then starts the scan."""
@@ -270,6 +319,7 @@ class DuplicatesPage(QWidget):
         self.progress.setVisible(busy)
         self.status.setVisible(busy)
         self.cancel_btn.setVisible(busy)
+        self.find_btn.setVisible(not busy)
         self.find_btn.setEnabled(not busy)
         if busy:
             self.status.setText("Starting…")
@@ -287,11 +337,6 @@ class DuplicatesPage(QWidget):
             self.banner.show_message("success", "No duplicates found",
                                      f"Checked {fmt_int(s['files_scanned'])} files in {fmt_duration(s['elapsed'] * 1000)}. "
                                      + note)
-        else:
-            self.banner.show_message(
-                "warn", f"{fmt_size(s['wasted'])} could be freed",
-                f"{fmt_int(s['groups'])} groups of identical files, found in {fmt_duration(s['elapsed'] * 1000)}. "
-                + (f"Showing the {MAX_GROUPS_SHOWN:,} largest groups. " if s["groups"] > MAX_GROUPS_SHOWN else "") + note)
 
     # ---- tree --------------------------------------------------------------------------------------
 
@@ -386,11 +431,26 @@ class DuplicatesPage(QWidget):
         for size, files in groups:
             ext = F.ext_of(files[0]) or "(none)"
             by_ext[ext] = by_ext.get(ext, 0) + size * (len(files) - 1)
-        shown_all = len(groups) >= s["groups"]
-        self.t_groups.set(fmt_int(len(groups)) + ("" if shown_all else "+"))
+        count = len(groups)
+        shown_all = count >= s["groups"]
+        group_count = fmt_int(count) + ("" if shown_all else "+")
+        self.t_groups.set(group_count)
         self.t_extra.set(fmt_int(extra))
         self.t_wasted.set(fmt_size(wasted), "warn" if wasted else "success")
         self.t_scanned.set(fmt_int(s["files_scanned"]))
+        group_label = "group" if count == 1 and shown_all else "groups"
+        copy_label = "copy" if extra == 1 else "copies"
+        self.summary.setText(
+            f"{group_count} {group_label} · {fmt_int(extra)} extra {copy_label} · "
+            f"{fmt_size(wasted)} wasted · {fmt_int(s['files_scanned'])} files scanned"
+            + (" · Some files skipped" if s["ignored"] or s["cloud"] else "")
+        )
+        note = scan_note(s["cloud"], s["ignored"])
+        duration = f"Scan took {fmt_duration(s['elapsed'] * 1000)}."
+        scan_details = f"{duration} {note}".strip()
+        self.t_scanned.setToolTip(scan_details)
+        self.summary.setToolTip(f"{self.summary.toolTip()}\n{scan_details}")
+        self.t_groups.setToolTip("" if shown_all else f"Showing the {MAX_GROUPS_SHOWN:,} largest groups.")
         total = max(s["bytes_scanned"], 1)
         pct = f"{wasted / total * 100:.0f}%"
         self.donut.set_data([("Wasted by copies", wasted, "warn"), ("Everything else", max(total - wasted, 0), "success")],

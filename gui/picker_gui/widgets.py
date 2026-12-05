@@ -8,9 +8,9 @@ Colours always come from theme.current / the stylesheet, icons from icons.bind
 
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QPainter, QPen
-from PySide6.QtWidgets import (QButtonGroup, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QFont, QFontMetrics, QPainter, QPen
+from PySide6.QtWidgets import (QBoxLayout, QButtonGroup, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLayout, QLineEdit,
                                QPlainTextEdit, QPushButton, QSizePolicy, QStackedWidget,
                                QToolButton, QVBoxLayout, QWidget)
 
@@ -282,9 +282,7 @@ class PathField(QWidget):
         missing = is_folder and not p.is_dir()
         icons.bind(self.icon, "folder" if is_folder else "archive", "danger" if missing else "accent")
         self.name.setText(p.name or path)
-        # The name is what matters: give it room (up to ~60%), the parent path gets the rest.
-        self.name.setMinimumWidth(min(self.name.fontMetrics().horizontalAdvance(p.name or path) + 6,
-                                      int(self.width() * 0.6) or 220))
+        self._fit_name(p.name or path)
         self.parent_path.setText(("Folder not found · " if missing else "") + (str(p.parent) if p.name else ""))
         self.card.setToolTip(path + "\n\nClick to edit")
         set_tone(self.card, "danger" if missing else None)
@@ -293,6 +291,18 @@ class PathField(QWidget):
     def refresh(self):
         if self.stack.currentIndex() == 1:
             self._show_display()
+
+    def _fit_name(self, text):
+        # Reserve room for Change as the field gets narrower.
+        available = max(0, self.width() - 120)
+        self.name.setMinimumWidth(min(self.name.fontMetrics().horizontalAdvance(text) + 6,
+                                      int(self.width() * 0.6), available))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.stack.currentIndex() == 1:
+            path = self.text()
+            self._fit_name(Path(path).name or path)
 
     # drag & drop: highlight while hovering
     def dragEnterEvent(self, e):
@@ -344,8 +354,67 @@ class Segmented(QFrame):
             self.buttons[v].setChecked(True)
 
 
+class TokenLayout(QLayout):
+    """Flow layout for the matching and output summaries."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setContentsMargins(0, 0, 0, 0)
+        self.setSpacing(6)
+        self._items = []
+
+    def addItem(self, item):
+        self._items.append(item)
+        self.invalidate()
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, i):
+        return self._items[i] if 0 <= i < len(self._items) else None
+
+    def takeAt(self, i):
+        if 0 <= i < len(self._items):
+            item = self._items.pop(i)
+            self.invalidate()
+            return item
+        return None
+
+    def minimumSize(self):
+        return QSize(0, max((item.sizeHint().height() for item in self._items), default=0))
+
+    def sizeHint(self):
+        width = sum(item.widget().sizeHint().width() + self.spacing() for item in self._items)
+        return QSize(max(0, width - self.spacing()), self.minimumSize().height())
+
+    def hasHeightForWidth(self):
+        return True
+
+    def heightForWidth(self, width):
+        return self._arrange(QRect(0, 0, width, 0), False)
+
+    def setGeometry(self, rect):
+        super().setGeometry(rect)
+        self._arrange(rect, True)
+
+    def _arrange(self, rect, place):
+        x = y = line_height = 0
+        for item in self._items:
+            size = item.widget().sizeHint()
+            width = min(rect.width(), size.width())
+            if x and x + width > rect.width():
+                x = 0
+                y += line_height + self.spacing()
+                line_height = 0
+            if place:
+                item.setGeometry(QRect(rect.x() + x, rect.y() + y, width, size.height()))
+            x += width + self.spacing()
+            line_height = max(line_height, size.height())
+        return y + line_height
+
+
 class TokenRow(QWidget):
-    """A row of small read-only chips summarising collapsed settings. Clickable."""
+    """Read-only chips summarising collapsed settings. Clickable."""
 
     clicked = Signal()
 
@@ -353,8 +422,7 @@ class TokenRow(QWidget):
         super().__init__(parent)
         self.setCursor(Qt.PointingHandCursor)
         self.setToolTip("Click to change")
-        self.lay = hbox(spacing=6)
-        self.setLayout(self.lay)
+        self.lay = TokenLayout(self)
         self._tokens = None
 
     def set_tokens(self, tokens):
@@ -366,8 +434,11 @@ class TokenRow(QWidget):
             if item.widget():
                 item.widget().deleteLater()
         for t in tokens:
-            self.lay.addWidget(label(t, "Token"))
-        self.lay.addStretch(1)
+            token = label(t, "Token")
+            token.setToolTip(t)
+            token.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            self.lay.addWidget(token)
+        self.updateGeometry()
 
     def mouseReleaseEvent(self, e):
         self.clicked.emit()
@@ -414,9 +485,10 @@ class NavTab(QPushButton):
         super().__init__(text, parent)
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
-        self.setFocusPolicy(Qt.NoFocus)  # title-bar control; keyboard users have Ctrl+1 / Ctrl+2
+        self.setFocusPolicy(Qt.TabFocus)
         self._icon_name = icon_name
-        self._badge = 0
+        self._badge = ""
+        self._badge_width = 0
         self.toggled.connect(self._recolor)
         self._recolor(False)
 
@@ -424,10 +496,17 @@ class NavTab(QPushButton):
         icons.bind(self, self._icon_name, "text" if checked else "muted", size=15)
 
     def set_badge(self, n):
-        self._badge = n
-        self.setStyleSheet("padding-right: 34px;" if n else "")
+        self._badge = (str(n) if n < 1000 else "999+") if n else ""
+        self._badge_width = max(18, QFontMetrics(self._badge_font()).horizontalAdvance(self._badge) + 10)
+        self.setStyleSheet(f"padding-right: {self._badge_width + 14}px;" if n else "")
         self.updateGeometry()
         self.update()
+
+    def _badge_font(self):
+        font = QFont(self.font())
+        font.setPixelSize(11)
+        font.setBold(True)
+        return font
 
     def paintEvent(self, e):
         super().paintEvent(e)
@@ -435,18 +514,14 @@ class NavTab(QPushButton):
             return
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        text = str(self._badge) if self._badge < 1000 else "999+"
-        font = p.font()
-        font.setPixelSize(11)
-        font.setBold(True)
-        p.setFont(font)
-        w = max(18, p.fontMetrics().horizontalAdvance(text) + 10)
+        p.setFont(self._badge_font())
+        w = self._badge_width
         r = QRectF(self.width() - w - 10, (self.height() - 16) / 2, w, 16)
         p.setPen(Qt.NoPen)
         p.setBrush(theme.qcolor("border"))
         p.drawRoundedRect(r, 8, 8)
         p.setPen(theme.qcolor("muted"))
-        p.drawText(r, Qt.AlignCenter, text)
+        p.drawText(r, Qt.AlignCenter, self._badge)
 
 
 class NavTabs(QWidget):
@@ -486,24 +561,42 @@ class StatTile(QFrame):
         self.setObjectName("StatTile")
         self._clickable = clickable
         self._hover = False
+        self._caption = caption
         if clickable:
             self.setCursor(Qt.PointingHandCursor)
-        self.value = label("–", "StatValue")
+        self.value = ElidedLabel("–", Qt.ElideRight, "StatValue")
+        self.value.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
         self.caption = label(caption, "StatCaption")
         top = hbox(self.caption, None, spacing=6)
-        if icon_name:
-            top.addWidget(icon_label(icon_name, "faint", 15))
+        self._icon = icon_label(icon_name, "faint", 15) if icon_name else None
+        if self._icon:
+            top.addWidget(self._icon)
         lay = QVBoxLayout(self)
         lay.setContentsMargins(17, 13, 17, 15)
         lay.setSpacing(4)
         lay.addLayout(top)
         lay.addWidget(self.value)
 
+    def set_compact(self, compact, short_caption):
+        lay = self.layout()
+        lay.setDirection(QBoxLayout.LeftToRight if compact else QBoxLayout.TopToBottom)
+        lay.setContentsMargins(*((10, 7, 10, 9) if compact else (14, 13, 14, 15)))
+        lay.setSpacing(6 if compact else 4)
+        lay.setStretch(1, 1 if compact else 0)
+        self.caption.setText(short_caption if compact else self._caption)
+        self.caption.setToolTip(self._caption if compact else "")
+        self.value.setSizePolicy(QSizePolicy.Ignored if compact else QSizePolicy.Preferred, QSizePolicy.Preferred)
+        self.value.setStyleSheet("font-size: 18px;" if compact else "")
+        self.value.setAlignment(Qt.AlignRight | Qt.AlignVCenter if compact else Qt.AlignLeft | Qt.AlignVCenter)
+        if self._icon:
+            self._icon.setVisible(not compact)
+
     def paintEvent(self, _):
         paint_surface(self, radius=10, hover=self._hover)
 
     def set(self, value, tone=None):
         self.value.setText(value)
+        self.value.setAccessibleName(value)
         set_tone(self.value, tone)
 
     def enterEvent(self, e):
@@ -535,23 +628,35 @@ class Banner(QFrame):
         self.body.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.actions = QHBoxLayout()
         self.actions.setSpacing(6)
-        close = QToolButton()
-        close.setObjectName("Ghost")
-        close.setToolTip("Dismiss")
-        icons.bind(close, "x", "muted", 14)
-        close.clicked.connect(self.hide)
+        dismiss = QToolButton()
+        dismiss.setObjectName("Ghost")
+        dismiss.setToolTip("Dismiss")
+        icons.bind(dismiss, "x", "muted", 14)
+        dismiss.clicked.connect(self.hide)
         text = QVBoxLayout()
         text.setSpacing(2)
         text.addWidget(self.title)
         text.addWidget(self.body)
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(14, 12, 8, 12)
+        lay = QGridLayout(self)
         lay.setSpacing(12)
-        lay.addWidget(self.icon, 0, Qt.AlignTop)
-        lay.addLayout(text, 1)
-        lay.addLayout(self.actions)
-        lay.addWidget(close, 0, Qt.AlignTop)
+        lay.addWidget(self.icon, 0, 0, Qt.AlignTop)
+        lay.addLayout(text, 0, 1)
+        lay.setColumnStretch(1, 1)
+        lay.addWidget(dismiss, 0, 3, Qt.AlignTop)
+        self.set_compact(False)
         self.hide()
+
+    def set_compact(self, compact):
+        self._compact = compact
+        lay = self.layout()
+        lay.removeItem(self.actions)
+        lay.setContentsMargins(*((10, 8, 6, 8) if compact else (14, 12, 8, 12)))
+        below_text = compact and self.actions.count() > 1
+        lay.setVerticalSpacing(6 if below_text else 0)
+        if below_text:
+            lay.addLayout(self.actions, 1, 1, 1, 3, Qt.AlignLeft)
+        else:
+            lay.addLayout(self.actions, 0, 2, Qt.AlignVCenter)
 
     def show_message(self, tone, title, body="", actions=()):
         while self.actions.count():
@@ -564,6 +669,7 @@ class Banner(QFrame):
             # (lambda p=path: ... would otherwise receive False instead of the path).
             b.clicked.connect(lambda _checked=False, action=fn: action())
             self.actions.addWidget(b, 0, Qt.AlignVCenter)
+        self.set_compact(self._compact)
         icons.bind(self.icon, self.ICONS.get(tone, "info"), "surface" if tone else "accent", size=14, stroke=2.2)
         self.title.setText(title)
         self.body.setText(body)
@@ -594,7 +700,8 @@ class Checklist(QWidget):
         outer = QVBoxLayout(self)
         outer.addStretch(2)
         box = QWidget()
-        box.setFixedWidth(440)
+        box.setMaximumWidth(440)
+        box.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         lay = QVBoxLayout(box)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
@@ -624,25 +731,30 @@ class Checklist(QWidget):
             text.setSpacing(1)
             st = label(step_title, "CheckTitle")
             text.addWidget(st)
-            text.addWidget(label(step_hint, "Hint"))
-            row.setLayout(hbox(dot, 4, text, None, spacing=8, margins=(14, 10, 14, 10)))
+            text.addWidget(label(step_hint, "Hint", wrap=True))
+            row.setLayout(hbox(dot, 4, text, spacing=8, margins=(14, 10, 14, 10)))
             lay.addWidget(row)
             lay.addSpacing(8)
             self.rows.append((row, dot, st))
 
-        lay.addSpacing(12)
-        keys = hbox(None, spacing=6)
+        self.keys = QWidget()
+        keys = hbox(None, spacing=6, margins=(0, 12, 0, 0))
         for k, what in (("Ctrl", None), ("Enter", "Export"), ("Ctrl", None), ("P", "Preview"), ("Esc", "Cancel")):
             keys.addWidget(label(k, "Kbd"))
             if what:
                 keys.addWidget(label(what, "Faint"))
                 keys.addSpacing(10)
         keys.addStretch(1)
-        lay.addLayout(keys)
+        self.keys.setLayout(keys)
+        lay.addWidget(self.keys)
 
         outer.addWidget(box, 0, Qt.AlignHCenter)
         outer.addStretch(3)
         self.set_done([False] * len(steps))
+
+    def set_compact(self, compact):
+        self.layout().setContentsMargins(*((0, 0, 0, 0) if compact else (9, 9, 9, 9)))
+        self.keys.setVisible(not compact)
 
     def set_done(self, flags):
         for i, ((row, dot, title), done) in enumerate(zip(self.rows, flags)):
@@ -672,11 +784,18 @@ class EmptyState(QWidget):
         lay.addSpacing(16)
         self.title = label(title, "H2")
         self.body = label(body, "Muted", wrap=True)
-        self.body.setFixedWidth(self.BODY_W)
-        for w in (self.title, self.body):
-            w.setAlignment(Qt.AlignCenter)
-            lay.addWidget(w, 0, Qt.AlignHCenter)
-        lay.insertSpacing(lay.indexOf(self.body), 6)
+        self.body.setMaximumWidth(self.BODY_W)
+        self.body.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        self.title.setAlignment(Qt.AlignCenter)
+        self.body.setAlignment(Qt.AlignCenter)
+        lay.addWidget(self.title)
+        lay.addSpacing(6)
+        body_row = QHBoxLayout()
+        body_row.setSpacing(0)
+        body_row.addStretch()
+        body_row.addWidget(self.body, 1)
+        body_row.addStretch()
+        lay.addLayout(body_row)
         self.action = button("", action_icon, "Primary")
         self.action.setMinimumWidth(190)
         self.action.clicked.connect(lambda: self._callback and self._callback())
@@ -698,9 +817,16 @@ class EmptyState(QWidget):
         # A word-wrapped QLabel inside a box layout is given the height of one line when the layout measures it
         # at the page width. Fix the height from the real wrapped size instead (needs the final font, so this
         # also runs when the widget is shown and when the theme changes).
-        h = self.body.heightForWidth(self.BODY_W)
+        margins = self.layout().contentsMargins()
+        available = max(1, self.width() - margins.left() - margins.right())
+        width = min(self.BODY_W, available)
+        h = self.body.heightForWidth(width)
         if h > 0 and self.body.height() != h:
             self.body.setFixedHeight(h)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._fit()
 
     def showEvent(self, e):
         super().showEvent(e)

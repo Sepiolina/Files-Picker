@@ -18,6 +18,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:
     from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
     HAVE_QT = True
 except ImportError:  # pragma: no cover
@@ -121,6 +122,39 @@ class SnapshotLayoutTests(unittest.TestCase):
         self.assertTrue(self.page.banner.isVisibleTo(self.page))
         self.page.list.setCurrentRow(2)
         self.assertFalse(self.page.banner.isVisibleTo(self.page))
+
+    def test_narrow_window_shows_scan_history_and_changes_in_separate_views(self):
+        self.show(798, 554)  # the window title bar uses the other 44 px
+        self.assertEqual(self.page.width(), 798)
+        self.assertTrue(self.page.pane_switch.isVisibleTo(self.page))
+        self.assertTrue(self.page.list.isVisibleTo(self.page))
+        self.assertFalse(self.page.stack.isVisibleTo(self.page))
+        item = self.page.list.currentItem()
+        QTest.mouseClick(self.page.list.viewport(), Qt.LeftButton,
+                         pos=self.page.list.visualItemRect(item).center())
+        self.app.processEvents()
+        self.assertEqual(self.page.pane_switch.value(), "changes")
+        self.assertFalse(self.page.list.isVisibleTo(self.page))
+        for widget in (self.page.baseline, self.page.again_btn, self.page.file_list_btn, self.page.changes.search):
+            self.assertTrue(widget.isVisibleTo(self.page))
+            self.assertTrue(self.page.rect().contains(widget.mapTo(self.page, widget.rect().bottomRight())))
+
+        for width, height in ((1022, 722), (1438, 854)):
+            self.show(width, height)
+            self.assertFalse(self.page.pane_switch.isVisibleTo(self.page))
+            self.assertTrue(self.page.list.isVisibleTo(self.page))
+            self.assertTrue(self.page.changes.isVisibleTo(self.page))
+            self.assertIs(self.page.list.currentItem(), item)
+            self.page.preview_btn.setChecked(True)
+            self.app.processEvents()
+            self.assertGreaterEqual(self.page.changes.view.columnWidth(1), 150)
+            self.page.preview_btn.setChecked(False)
+
+        self.show(798, 554)
+        self.assertEqual(self.page.pane_switch.value(), "changes")
+        self.page.pane_switch.buttons["scans"].click()
+        self.assertTrue(self.page.list.isVisibleTo(self.page))
+        self.assertIs(self.page.list.currentItem(), item)
 
     def test_history_chart_toggle(self):
         self.show(1280, 860)

@@ -14,13 +14,13 @@ what you can do next; the tiles carry the figures.
 import time
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFrame, QHeaderView, QProgressBar, QStackedWidget,
-                               QTabBar, QTableView, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QFrame, QGridLayout, QHeaderView, QProgressBar, QSizePolicy,
+                               QStackedWidget, QTabBar, QTableView, QVBoxLayout, QWidget)
 
 from .delegates import PathDelegate, TagsDelegate
 from .models import FilesModel, FilterProxy, NamesModel
 from .util import fmt_duration, fmt_int, fmt_size
-from .widgets import Banner, Checklist, Panel, StatTile, button, hbox, label, search_field
+from .widgets import Banner, Checklist, ElidedLabel, Panel, StatTile, button, hbox, label, search_field
 
 
 def make_table(model):
@@ -54,17 +54,18 @@ class ResultsPanel(QWidget):
         self.setObjectName("Workspace")
         self.setAttribute(Qt.WA_StyledBackground, True)
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(24, 22, 24, 22)
-        lay.setSpacing(14)
+        self._compact = None
+        self._tag_widths = [105, 105]
 
         # Header + progress
         self.title = label("Results", "H2")
-        self.status = label("", "Muted")
+        self.status = ElidedLabel("", Qt.ElideRight, "Muted")
         self.file_list_btn = button("Export file list", "download", tooltip="Save every match from the last completed preview")
         self.file_list_btn.hide()
         self.cancel_btn = button("Cancel", "x", tooltip="Stop now (Esc). Nothing is left half-written.")
         self.cancel_btn.hide()
-        self.header = hbox(self.title, 12, self.status, None, self.file_list_btn, self.cancel_btn)
+        self.header = hbox(self.title, self.status, self.file_list_btn, self.cancel_btn)
+        self.header.setStretch(1, 1)
         lay.addLayout(self.header)
         self.progress = QProgressBar()
         self.progress.setTextVisible(False)
@@ -89,12 +90,12 @@ class ResultsPanel(QWidget):
         self.stack.currentChanged.connect(self._sync_header)
         self._sync_header()
         self._export_started = 0.0
+        self._set_compact(True)
 
     def _build_results(self):
         w = QWidget()
-        lay = QVBoxLayout(w)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(14)
+        self._results_layout = QVBoxLayout(w)
+        self._results_layout.setContentsMargins(0, 0, 0, 0)
 
         # Most important first: what matched, then what's missing.
         self.t_matched = StatTile("Matching files", "file", clickable=True)
@@ -104,7 +105,9 @@ class ResultsPanel(QWidget):
         self.t_matched.clicked.connect(lambda: self.tabs.setCurrentIndex(0))
         self.t_missing.clicked.connect(self.show_missing)
         self.t_missing.setToolTip("Show the names that found no file")
-        lay.addLayout(hbox(self.t_matched, self.t_missing, self.t_size, self.t_checked, spacing=12))
+        self._tiles = (self.t_matched, self.t_missing, self.t_size, self.t_checked)
+        self._stats = QGridLayout()
+        self._results_layout.addLayout(self._stats)
 
         # Files table: name first (what people look for), folder muted, matched names as tags.
         self.files_model = FilesModel()
@@ -114,8 +117,9 @@ class ResultsPanel(QWidget):
         self.files_view.setItemDelegateForColumn(3, TagsDelegate(self.files_view))
         h = self.files_view.horizontalHeader()
         h.setSectionResizeMode(0, QHeaderView.Stretch)
-        for c in (1, 2, 3):
-            h.setSectionResizeMode(c, QHeaderView.ResizeToContents)
+        h.setSectionResizeMode(1, QHeaderView.ResizeToContents)
+        for c in (2, 3):
+            h.setSectionResizeMode(c, QHeaderView.Fixed)
 
         # Names table
         self.names_model = NamesModel()
@@ -136,9 +140,8 @@ class ResultsPanel(QWidget):
         self.only_missing.toggled.connect(
             lambda on: self.names_proxy.set_predicate((lambda r: r["count"] == 0) if on else None))
         self.filter = search_field("Filter…", self._apply_filter)
-        self.filter.setFixedWidth(240)
-        toolbar = hbox(self.tabs, 12, self.files_note, None, self.only_missing, 8, self.filter,
-                       margins=(12, 10, 12, 10))
+        self._toolbar = QGridLayout()
+        self._toolbar.setColumnStretch(1, 1)
 
         self.tables = QStackedWidget()
         self.tables.addWidget(self.files_view)
@@ -146,16 +149,63 @@ class ResultsPanel(QWidget):
         self.tabs.currentChanged.connect(self._on_tab)
 
         card = Panel(margins=(0, 0, 0, 8))  # bottom gap keeps the table inside the rounded corners
-        card.lay.addLayout(toolbar)
+        card.lay.addLayout(self._toolbar)
         card.lay.addWidget(self.tables, 1)
-        lay.addWidget(card, 1)
+        self._results_layout.addWidget(card, 1)
         self._on_tab(0)
         return w
+
+    def _set_compact(self, compact):
+        if self._compact == compact:
+            return
+        self._compact = compact
+        self.layout().setContentsMargins(*((14, 12, 14, 12) if compact else (24, 22, 24, 22)))
+        self.layout().setSpacing(8 if compact else 14)
+        self._results_layout.setSpacing(8 if compact else 14)
+        columns = 2 if compact else 4
+        self._stats.setSpacing(6 if compact else 12)
+        for i, (tile, caption) in enumerate(zip(self._tiles, ("Matches", "Missing", "Total size", "Checked"))):
+            self._stats.removeWidget(tile)
+            tile.set_compact(compact, caption)
+            self._stats.addWidget(tile, *divmod(i, columns))
+            self._stats.setColumnStretch(i, 1 if i < columns else 0)
+        self.banner.set_compact(compact)
+
+        self._toolbar.setContentsMargins(*((10, 6, 10, 6) if compact else (12, 10, 12, 10)))
+        self._toolbar.setSpacing(6 if compact else 10)
+        for widget in (self.tabs, self.files_note, self.only_missing, self.filter):
+            self._toolbar.removeWidget(widget)
+        self._toolbar.addWidget(self.tabs, 0, 0)
+        self._toolbar.addWidget(self.files_note, 0, 1)
+        self._toolbar.addWidget(self.only_missing, 0, 1, Qt.AlignRight)
+        if compact:
+            self.filter.setMinimumWidth(0)
+            self.filter.setMaximumWidth(16_777_215)
+            self._toolbar.addWidget(self.filter, 1, 0, 1, 2)
+        else:
+            self.filter.setFixedWidth(220)
+            self._toolbar.addWidget(self.filter, 0, 2)
+        for view in (self.files_view, self.names_view):
+            view.verticalHeader().setDefaultSectionSize(31 if compact else 36)
+            view.horizontalHeader().setFixedHeight(31 if compact else 36)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._set_compact(event.size().width() < 620)
+        self.checklist.set_compact(event.size().width() < 455)
+        self._fit_tag_columns()
+
+    def _fit_tag_columns(self):
+        available = self.width() - 2 * self.layout().contentsMargins().left()
+        fraction = 0.34 if self.files_view.isColumnHidden(3) else 0.25
+        limit = max(90, int(available * fraction))
+        for column, hint in enumerate(self._tag_widths, 2):
+            self.files_view.setColumnWidth(column, min(hint, limit))
 
     def _on_tab(self, index):
         self.tables.setCurrentIndex(index)
         self.only_missing.setVisible(index == 1)
-        self.files_note.setVisible(index == 0)
+        self.files_note.setVisible(index == 0 and bool(self.files_note.text()))
         self.filter.setPlaceholderText("Filter files…" if index == 0 else "Filter names…")
         self._apply_filter(self.filter.text())
 
@@ -167,6 +217,9 @@ class ResultsPanel(QWidget):
         visible = self.stack.currentIndex() == 1 or self.progress.isVisible()
         for w in (self.title, self.status):
             w.setVisible(visible)
+        for i in range(self.stack.count()):
+            policy = QSizePolicy.Expanding if i == self.stack.currentIndex() else QSizePolicy.Ignored
+            self.stack.widget(i).setSizePolicy(policy, policy)
 
     # ---- idle state ----------------------------------------------------------------
 
@@ -215,7 +268,10 @@ class ResultsPanel(QWidget):
         # "Assigned to" only adds information when a file matched several names.
         multi = any(len(f["matched"]) > 1 for f in ev["files"])
         self.files_view.setColumnHidden(3, not multi)
+        self._tag_widths = [max(90, self.files_view.sizeHintForColumn(c)) for c in (2, 3)]
+        self._fit_tag_columns()
         self.files_note.setText(f"First {fmt_int(len(ev['files']))} shown" if ev["truncated"] else "")
+        self.files_note.setVisible(self.tabs.currentIndex() == 0 and ev["truncated"])
         self.tabs.setTabText(0, f"Files  {fmt_int(ev['matched'])}")
         self.tabs.setTabText(1, f"Names  {fmt_int(len(ev['names']))}")
 

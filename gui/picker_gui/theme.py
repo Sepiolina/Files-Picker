@@ -158,7 +158,7 @@ QToolTip {{ background: {t['surface']}; color: {t['text']}; border: 1px solid {t
 #TitleDivider {{ background: {t['border']}; min-width: 1px; max-width: 1px; min-height: 18px; max-height: 18px; }}
 #NavTabs QPushButton {{
     background: transparent; border: 1px solid transparent; border-radius: 7px;
-    padding: 0 12px; min-height: 28px; max-height: 28px; color: {t['muted']}; font-weight: 500; }}
+    padding: 0 8px; min-height: 28px; max-height: 28px; color: {t['muted']}; font-weight: 500; }}
 #NavTabs QPushButton:hover {{ background: {t['surface2']}; color: {t['text']}; }}
 #NavTabs QPushButton:checked {{ background: {t['surface2']}; color: {t['text']}; font-weight: 600; }}
 #NavTabs QPushButton:focus {{ border-color: {t['accent_ring']}; }}
@@ -241,6 +241,7 @@ QToolButton#Ghost, QToolButton#IconButton {{ background: transparent; border: 1p
     padding: 0; min-width: 30px; min-height: 30px; max-height: 30px; color: {t['muted']}; }}
 QToolButton#Ghost:hover, QToolButton#IconButton:hover {{ background: {t['surface2']}; }}
 QToolButton#Ghost:pressed, QToolButton#IconButton:pressed {{ background: {t['border']}; }}
+QToolButton#IconButton:focus {{ border-color: {t['accent_ring']}; }}
 QToolButton#IconButton::menu-indicator {{ image: none; width: 0; }}
 
 /* segmented control (output type) */

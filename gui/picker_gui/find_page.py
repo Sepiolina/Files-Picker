@@ -16,7 +16,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QStorageInfo, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QComboBox, QCompleter, QMenu, QProgressBar, QStackedWidget, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QComboBox, QCompleter, QMenu, QProgressBar, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget
 
 from . import fscore as F
 from .jobs import Worker, describe
@@ -24,7 +24,7 @@ from .models import TableModel
 from .preview import PreviewPanel, attach_preview
 from .result_table import ResultTable
 from .util import fmt_int, fmt_size, open_file, reveal, scan_note
-from .widgets import Banner, Chip, EmptyState, Panel, PathField, Segmented, button, hbox, label, search_field
+from .widgets import Banner, Chip, ElidedLabel, EmptyState, Panel, PathField, Segmented, button, hbox, label, search_field
 
 TYPES = [("", "Any type")] + [(k, k.capitalize()) for k in F.EXT_GROUPS]
 MAX_RESULTS = 300
@@ -89,6 +89,7 @@ class FindPage(QWidget):
 
         # ---- where to search --------------------------------------------------------
         self.path = PathField(PathField.FOLDER, "Folder or drive to search in")
+        self.path.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.path.changed.connect(self._path_changed)
         self.drives_btn = button("Drives", "drive", tooltip="Pick a whole drive to search")
         self.drives_menu = QMenu(self.drives_btn)
@@ -102,7 +103,8 @@ class FindPage(QWidget):
         self.cancel_btn = button("Cancel", "x")
         self.cancel_btn.hide()
         self.cancel_btn.clicked.connect(lambda: self.worker and self.worker.cancel())
-        self.index_chip = Chip("Not indexed yet")
+        self.index_chip = ElidedLabel("Not indexed yet", Qt.ElideRight, "Hint")
+        self.index_chip.setMinimumWidth(85)
         self.options_btn = button("Ignore rules && scan options…", kind="Link")
         self.options_btn.clicked.connect(self.settings_requested.emit)
         self.progress = QProgressBar()
@@ -112,13 +114,15 @@ class FindPage(QWidget):
         self.status = label("", "Hint")
         self.status.hide()
 
-        where = Panel(margins=(18, 16, 18, 16))
+        where = Panel(margins=(14, 10, 14, 10))
         where.lay.setSpacing(10)
-        where.lay.addWidget(label("Search in", "FieldLabel"))
+        self.folder_label = label("Search in", "FieldLabel")
+        where.lay.addWidget(self.folder_label)
         where.lay.addLayout(hbox(self.path, self.drives_btn, spacing=8))
         where.lay.itemAt(1).layout().setStretch(0, 1)
-        where.lay.addLayout(hbox(self.index_chip, 4, self.options_btn, None, self.cancel_btn, self.full_btn, self.index_btn,
-                                 spacing=8))
+        index_controls = hbox(self.index_chip, self.options_btn, self.cancel_btn, self.full_btn, self.index_btn)
+        index_controls.setStretch(0, 1)
+        where.lay.addLayout(index_controls)
 
         # ---- the search ----------------------------------------------------------------
         self.box = search_field("Describe the file — e.g. “march invoice pdf”, “holiday photos”, “resume”", lambda _: None)
@@ -147,7 +151,7 @@ class FindPage(QWidget):
 
         # ---- results ---------------------------------------------------------------------
         self.table = ResultTable(FindModel(), path_cols=(0,), stretch_col=0, sort=(1, Qt.DescendingOrder),
-                                 with_search=False, min_height=240, show_count=False)
+                                 with_search=False, min_height=96, show_count=False)
         self.table.activated.connect(lambda r: self._open(r))
         self.table.selection_changed.connect(self._sel_changed)
         self.open_btn = button("Open", "external")
@@ -166,9 +170,11 @@ class FindPage(QWidget):
         self.preview = PreviewPanel()
         split, self.preview_btn = attach_preview(self.table, self.preview)
         rl.addWidget(split, 1)
-        rl.addLayout(hbox(label("Double-click a result to open it", "Hint"), None, self.preview_btn, self.copy_btn,
+        self.open_hint = label("Double-click a result to open it", "Hint")
+        rl.addLayout(hbox(self.result_chip, self.open_hint, None, self.preview_btn, self.copy_btn,
                           self.show_btn, self.open_btn))
         self.stack = QStackedWidget()
+        self.stack.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Ignored)
         self.empty = EmptyState(
             "Find a file anywhere",
             "Choose a folder or a whole drive. The first scan builds a cached index — after that, searches are instant "
@@ -184,7 +190,8 @@ class FindPage(QWidget):
         heading = QVBoxLayout()
         heading.setSpacing(2)
         heading.addWidget(label("Find", "H1"))
-        heading.addWidget(label("Search a folder or drive by describing the file. Typos and synonyms are fine.", "Muted"))
+        self.subtitle = label("Search a folder or drive by describing the file. Typos and synonyms are fine.", "Muted")
+        heading.addWidget(self.subtitle)
         lay.addLayout(heading)
         lay.addWidget(where)
         lay.addWidget(self.progress)
@@ -192,12 +199,29 @@ class FindPage(QWidget):
         lay.addWidget(self.banner)
         lay.addLayout(hbox(self.box, self.mode, self.type, spacing=10))
         lay.itemAt(lay.count() - 1).layout().setStretch(0, 1)
-        lay.addLayout(hbox(self.result_chip, None))
         lay.addWidget(self.stack, 1)
 
         self._save_q = QTimer(self, singleShot=True, interval=1500)
         self._save_q.timeout.connect(self._persist_queries)
         self._sync_buttons()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        compact = event.size().height() < 670
+        margins = (16, 12, 16, 12) if compact else (28, 24, 28, 24)
+        self.layout().setContentsMargins(*margins)
+        self.layout().setSpacing(8 if compact else 14)
+        self.subtitle.setVisible(not compact)
+        self.folder_label.setVisible(not compact)
+        narrow = event.size().width() < 900
+        self.open_hint.setVisible(not narrow)
+        preview_margins = (10, 8, 10, 8) if narrow else (16, 14, 16, 16)
+        self.preview.lay.setContentsMargins(*preview_margins)
+        self.preview.lay.setSpacing(4 if narrow else 8)
+        short_preview = event.size().height() < 530
+        self.preview.title.setVisible(not short_preview)
+        self.preview.open_btn.setVisible(not short_preview)
+        self.preview.show_btn.setVisible(not short_preview)
 
     def _set_result(self, text, tone=None):
         self.result_chip.setVisible(bool(text))
@@ -265,7 +289,7 @@ class FindPage(QWidget):
             self.qcache = {}
             self.table.set_rows([])
             self._set_result("")
-            self.index_chip.set("Not indexed yet")
+            self.index_chip.setText("Not indexed yet")
         self._sync_buttons()
 
     def _sync_buttons(self):
@@ -291,7 +315,7 @@ class FindPage(QWidget):
         self.worker.progress.connect(lambda p: self.status.setText(describe(p)))
         self.worker.done.connect(self._built)
         self.worker.failed.connect(lambda m: (self._busy(False), self.banner.show_message("danger", "Indexing failed", m)))
-        self.worker.cancelled.connect(lambda: (self._busy(False), self.index_chip.set("Indexing cancelled", "warn")))
+        self.worker.cancelled.connect(lambda: (self._busy(False), self.index_chip.setText("Indexing cancelled")))
         self._busy(True)
         self.worker.start()
 
@@ -301,7 +325,7 @@ class FindPage(QWidget):
         self.cancel_btn.setVisible(busy)
         if busy:
             self.status.setText("Starting…")
-            self.index_chip.set("Indexing…")
+            self.index_chip.setText("Indexing…")
         self._sync_buttons()
 
     def _built(self, res):
@@ -312,10 +336,9 @@ class FindPage(QWidget):
         self._update_completer()
         reuse = (f" · {fmt_int(info['reused'])} of {fmt_int(info['dirs'])} folders reused from cache"
                  if info["from_cache"] else "")
-        self.index_chip.set(f"{fmt_int(info['files'])} files indexed · {ago(index.stamp)}{reuse} · "
+        self.index_chip.setText(f"{fmt_int(info['files'])} files indexed · {ago(index.stamp)}{reuse} · "
                             f"{info['elapsed']:.1f}s"
-                            + (" · " + scan_note(info['cloud'], info['ignored']) if info['cloud'] or info['ignored'] else ""),
-                            "success")
+                            + (" · " + scan_note(info['cloud'], info['ignored']) if info['cloud'] or info['ignored'] else ""))
         self.stack.setCurrentIndex(1)
         self._sync_buttons()
         if self.box.text().strip():

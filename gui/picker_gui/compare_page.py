@@ -13,8 +13,8 @@ import os
 from datetime import datetime
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QProgressBar, QScrollArea, QStackedWidget,
-                               QStyle, QStyleOptionViewItem, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFrame, QGridLayout, QProgressBar, QScrollArea, QSizePolicy,
+                               QStackedWidget, QStyle, QStyleOptionViewItem, QVBoxLayout, QWidget)
 
 from . import charts, fscore as F, report as R
 from .delegates import PathDelegate
@@ -108,6 +108,8 @@ class ComparePage(QWidget):
         self.result = None
         self._running_inputs = None
         self._compared_inputs = None
+        self._compact = None
+        self._controls_wrapped = None
 
         # ---- controls --------------------------------------------------------
         self.path_a = PathField(PathField.FOLDER, "Choose or enter Folder A")
@@ -127,6 +129,9 @@ class ComparePage(QWidget):
         self.by_name = QCheckBox("Match by filename only")
         self.by_name.setToolTip("Ignore sub-folder paths when pairing files with the same name.")
         self.skip_hidden = QCheckBox("Skip hidden && system files")
+        self.skip_hidden.setToolTip("Skip hidden and system files when scanning folders.")
+        self.by_name.setAccessibleName("Match by filename only")
+        self.skip_hidden.setAccessibleName("Skip hidden and system files")
         self.skip_hidden.setChecked(True)
         self.compare_btn = button("Compare", "compare", "Primary")
         self.compare_btn.setProperty("large", True)
@@ -150,7 +155,8 @@ class ComparePage(QWidget):
         self.progress.hide()
         self.status.hide()
 
-        controls = Panel(margins=(16, 12, 16, 12))
+        controls = self.controls = Panel(margins=(16, 12, 16, 12))
+        controls.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         cl = controls.lay
         cl.setSpacing(8)
         pick = hbox(spacing=8)
@@ -165,8 +171,16 @@ class ComparePage(QWidget):
         pick.addWidget(self.swap_btn, 0, Qt.AlignBottom)
         pick.addLayout(col_b, 1)
         cl.addLayout(pick)
-        cl.addLayout(hbox(label("Compare by", "FieldLabel"), self.mode, 4, self.by_name, self.skip_hidden,
-                          None, self.cancel_btn, self.compare_btn))
+        self.method_controls = QWidget()
+        self.method_controls.setLayout(hbox(label("Compare by", "FieldLabel"), self.mode))
+        self.scan_flags = QWidget()
+        self.scan_flags.setLayout(hbox(self.by_name, self.skip_hidden))
+        self.run_controls = QWidget()
+        self.run_controls.setLayout(hbox(self.cancel_btn, self.compare_btn))
+        self.controls_grid = QGridLayout()
+        self.controls_grid.setSpacing(8)
+        self.controls_grid.setColumnStretch(1, 1)
+        cl.addLayout(self.controls_grid)
         cl.addLayout(hbox(self.status, self.progress))
 
         # ---- results -----------------------------------------------------------
@@ -203,11 +217,12 @@ class ComparePage(QWidget):
         chart_panel.lay.itemAt(0).layout().setStretch(2, 5)
 
         self.table = ResultTable(CompareModel(), status_col=0, stretch_col=1,
-                                 sort=(0, Qt.AscendingOrder), placeholder="Filter files…", min_height=100)
+                                 sort=(0, Qt.AscendingOrder), placeholder="Filter files…", min_height=100,
+                                 min_stretch_width=160)
         self.table.view.setAccessibleName("Compared files")
         self.table.view.setItemDelegateForColumn(1, ComparePathDelegate(self.table.view))
         self.table.activated.connect(self._reveal)
-        self.table.search.setFixedWidth(220)
+        self.table.search.setMaximumWidth(220)
         self.prev_a, self.prev_b = PreviewPanel("Folder A"), PreviewPanel("Folder B")
         prev_box = QWidget()
         pl = QVBoxLayout(prev_box)
@@ -226,7 +241,7 @@ class ComparePage(QWidget):
         self.views.addWidget(self.split)
         self.views.addWidget(self._scroll(chart_panel))
 
-        result_header = Panel(margins=(16, 10, 16, 10))
+        result_header = self.result_header = Panel(margins=(16, 10, 16, 10))
         result_header.lay.setSpacing(8)
         result_header.lay.addLayout(hbox(label("Comparison results", "SectionTitle"), self.result_view, None,
                                           self.preview_btn, self.report_btn, self.export_btn))
@@ -234,7 +249,7 @@ class ComparePage(QWidget):
         self.result_counts = {}
         compared_folders = hbox(spacing=16)
         for side in ("A", "B"):
-            path = self.result_paths[side] = ElidedLabel("", Qt.ElideMiddle, "Muted")
+            path = self.result_paths[side] = ElidedLabel("", Qt.ElideLeft, "Muted")
             path.setTextFormat(Qt.PlainText)
             count = self.result_counts[side] = label("", "Hint")
             folder = hbox(label(f"Folder {side}", "FieldLabel"), path, count)
@@ -268,17 +283,66 @@ class ComparePage(QWidget):
         self.preview_btn.toggled.connect(self._preview_toggled)
         self._sync_inputs()
 
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(28, 24, 28, 24)
+        lay = self.page_layout = QVBoxLayout(self)
         lay.setSpacing(12)
         heading = QVBoxLayout()
         heading.setSpacing(2)
         heading.addWidget(label("Compare", "H1"))
-        heading.addWidget(label("Compare files across two folders, on the same drive or different drives.", "Muted"))
-        lay.addLayout(hbox(heading, None, self.options_btn))
+        self.subtitle = label("Compare files across two folders, on the same drive or different drives.", "Muted")
+        heading.addWidget(self.subtitle)
+        self.setup_btn = button("Edit comparison", "sliders")
+        self.setup_btn.setCheckable(True)
+        self.setup_btn.toggled.connect(self._sync_setup)
+        lay.addLayout(hbox(heading, None, self.setup_btn, self.options_btn))
         lay.addWidget(controls)
         lay.addWidget(self.banner)
         lay.addWidget(self.stack, 1)
+        self._reflow()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._reflow()
+
+    def _reflow(self):
+        self._sync_setup()
+        compact = self.width() < 940
+        if compact != self._compact:
+            self._compact = compact
+            margins = (16, 14, 16, 16) if compact else (28, 24, 28, 24)
+            self.page_layout.setContentsMargins(*margins)
+            self.subtitle.setVisible(not compact)
+            header_padding = 6 if compact else 10
+            self.result_header.lay.setContentsMargins(16, header_padding, 16, header_padding)
+            self.by_name.setText("Filename only" if compact else "Match by filename only")
+            self.skip_hidden.setText("Skip hidden" if compact else "Skip hidden && system files")
+            padding = (13, 9, 13, 9) if compact else (17, 13, 17, 15)
+            for tile in (*self.tiles.values(), self.sim_tile):
+                tile.layout().setContentsMargins(*padding)
+
+        groups = (self.method_controls, self.scan_flags, self.run_controls)
+        page_margins = self.page_layout.contentsMargins()
+        available = self.width() - page_margins.left() - page_margins.right() - 32
+        needed = sum(group.minimumSizeHint().width() for group in groups) + 2 * self.controls_grid.spacing()
+        wrapped = available < needed
+        if wrapped == self._controls_wrapped:
+            return
+        self._controls_wrapped = wrapped
+        for group in groups:
+            self.controls_grid.removeWidget(group)
+        self.controls_grid.addWidget(self.method_controls, 0, 0)
+        self.controls_grid.addWidget(self.run_controls, 0, 2, Qt.AlignRight)
+        if wrapped:
+            self.controls_grid.addWidget(self.scan_flags, 1, 0, 1, 3, Qt.AlignLeft)
+        else:
+            self.controls_grid.addWidget(self.scan_flags, 0, 1, Qt.AlignLeft)
+
+    def _sync_setup(self, *_):
+        collapsible = self.result is not None and self.height() < 590
+        editing = self.setup_btn.isChecked()
+        self.setup_btn.setVisible(collapsible)
+        self.setup_btn.setEnabled(not self.is_running())
+        self.setup_btn.setText("Hide setup" if editing else "Edit comparison")
+        self.controls.setVisible(not collapsible or editing or self.is_running())
 
     @staticmethod
     def _scroll(content):
@@ -379,6 +443,7 @@ class ComparePage(QWidget):
         self.progress.setVisible(busy)
         self.status.setVisible(busy)
         self.cancel_btn.setVisible(busy)
+        self._reflow()
         for field in (self.path_a, self.path_b, self.swap_btn, self.mode, self.by_name, self.skip_hidden, self.options_btn):
             field.setEnabled(not busy)
         self._sync_inputs()
@@ -387,6 +452,7 @@ class ComparePage(QWidget):
 
     def _on_done(self, result):
         self.result = result
+        self.setup_btn.setChecked(False)
         self._compared_inputs = self._running_inputs
         s = result["stats"]
         counts = s["counts"]
