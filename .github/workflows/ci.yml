@@ -81,6 +81,17 @@ jobs:
           chmod +x build.sh
           ./build.sh
       - name: Unit tests
-        run: python -m unittest discover -v gui/tests
+        run: |
+          log="$RUNNER_TEMP/gui-tests.log"
+          if ! python -m unittest discover -v gui/tests > "$log" 2>&1; then
+            cat "$log"
+            # Surface the unittest failure summary directly on the GitHub check.
+            sed -n '/^FAIL: /p; /^ERROR: /p; /^AssertionError:/p' "$log" |
+              while IFS= read -r line; do
+                printf '::error::%s\n' "${line//%/%25}"
+              done
+            exit 1
+          fi
+          cat "$log"
       - name: Self-test (engine, analysis commands, report support)
         run: python gui/run_gui.py --check
