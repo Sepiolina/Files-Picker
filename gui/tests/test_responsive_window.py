@@ -69,22 +69,27 @@ class ResponsiveWindowTests(unittest.TestCase):
                 window.set_theme("light")
                 window.show()
                 self.settle()
+                original_fonts = {tab: QFont(tab.font()) for tab in window.nav.tabs.values()}
                 font = QFont(window.nav.font())
                 font.setPixelSize(32)
-                for tab in window.nav.tabs.values():
-                    tab.setFont(font)
-                window.nav.tabs["snapshots"].set_badge(4199)
-                window.resize(720, 520)
-                self.settle()
-                for key, tab in window.nav.tabs.items():
-                    self.assertEqual(tab.text(), "")
-                    self.assertIn(tab.accessibleName(), tab.toolTip())
-                    self.assertTrue(tab.accessibleName())
-                    self.assertFalse(tab.icon().isNull())
-                    self.assertEqual(tab.visibleRegion().boundingRect(), tab.rect())
-                    self.assertGreaterEqual(tab.width(), tab.minimumSizeHint().width())
-                    QTest.mouseClick(tab, Qt.LeftButton)
-                    self.assertIs(window.pages.currentWidget(), window.page_widgets[key])
+                try:
+                    for tab in original_fonts:
+                        tab.setFont(font)
+                    window.nav.tabs["snapshots"].set_badge(4199)
+                    window.resize(720, 520)
+                    self.settle()
+                    for key, tab in window.nav.tabs.items():
+                        self.assertEqual(tab.text(), "")
+                        self.assertIn(tab.accessibleName(), tab.toolTip())
+                        self.assertTrue(tab.accessibleName())
+                        self.assertFalse(tab.icon().isNull())
+                        self.assertEqual(tab.visibleRegion().boundingRect(), tab.rect())
+                        self.assertGreaterEqual(tab.width(), tab.minimumSizeHint().width())
+                        QTest.mouseClick(tab, Qt.LeftButton)
+                        self.assertIs(window.pages.currentWidget(), window.page_widgets[key])
+                finally:
+                    for tab, original in original_fonts.items():
+                        tab.setFont(original)
 
                 window.resize(1440, 900)
                 self.settle()
