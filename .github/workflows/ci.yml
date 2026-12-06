@@ -70,6 +70,12 @@ jobs:
           python-version: ${{ matrix.python }}
           cache: pip
           cache-dependency-path: gui/requirements.txt
+      - name: Use installed Windows fonts for offscreen Qt
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $fonts = Join-Path $env:WINDIR 'Fonts'
+          "QT_QPA_FONTDIR=$fonts" >> $env:GITHUB_ENV
       - name: System libraries for Qt
         if: runner.os == 'Linux'
         run: |
