@@ -80,6 +80,8 @@ class ResponsiveWindowTests(unittest.TestCase):
                     self.assertEqual(tab.text(), "")
                     self.assertIn(tab.accessibleName(), tab.toolTip())
                     self.assertTrue(tab.accessibleName())
+                    self.assertFalse(tab.icon().isNull())
+                    self.assertEqual(tab.visibleRegion().boundingRect(), tab.rect())
                     self.assertGreaterEqual(tab.width(), tab.minimumSizeHint().width())
                     QTest.mouseClick(tab, Qt.LeftButton)
                     self.assertIs(window.pages.currentWidget(), window.page_widgets[key])
