@@ -60,11 +60,10 @@ class MainWindow(FramelessWindow):
             self.pages.addWidget(self.page_widgets[key])
 
         # Title bar = app identity + navigation + appearance + window controls
-        self.title_bar = CustomTitleBar(self, "File Picker")
-        self.title_bar.set_icon(QPixmap(str(app_dir() / "assets" / "icon.png")))
         self.nav = NavTabs(PAGES)
         self.nav.changed.connect(self.show_page)
-        self.title_bar.center.addWidget(self.nav)
+        self.title_bar = CustomTitleBar(self, "File Picker", self.nav)
+        self.title_bar.set_icon(QPixmap(str(app_dir() / "assets" / "icon.png")))
         self.theme_btn = QToolButton()
         self.theme_btn.setObjectName("IconButton")
         self.theme_btn.setToolTip("Appearance")

@@ -46,6 +46,7 @@ IS_WINDOWS = sys.platform == "win32"
 USE_NATIVE_FRAME = os.environ.get("FILEPICKER_NATIVE_FRAME") == "1"
 RESIZE_BORDER = 6  # logical px from the window edge that resize
 NAV_ROW_H = 36
+NAV_ROW_INSET = 14
 
 
 # --------------------------------------------------------------------------- #
@@ -149,13 +150,14 @@ class CustomTitleBar(QWidget):
     Empty areas (and labels) drag the window; buttons and inputs stay clickable.
     """
 
-    def __init__(self, window, title, parent=None):
+    def __init__(self, window, title, tabs, parent=None):
         super().__init__(parent)
         self.setObjectName("TitleBar")
         self.setAttribute(Qt.WA_StyledBackground, True)
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.setFixedHeight(theme.TITLEBAR_H)
         self._window = window
+        self._tabs = tabs
 
         self.icon = QLabel()
         self.icon.setFixedSize(20, 20)
@@ -169,9 +171,9 @@ class CustomTitleBar(QWidget):
         self._divider.setSizePolicy(divider_policy)
 
         self._navigation = QWidget()
-        self.center = QHBoxLayout(self._navigation)
-        self.center.setContentsMargins(0, 0, 0, 0)
-        self.center.setSpacing(2)
+        self._nav_layout = QHBoxLayout(self._navigation)
+        self._nav_layout.setContentsMargins(0, 0, 0, 0)
+        self._nav_layout.addWidget(tabs)
         self.right = QHBoxLayout()
         self.right.setSpacing(4)
 
@@ -229,8 +231,8 @@ class CustomTitleBar(QWidget):
         return result
 
     def _position_navigation(self):
-        margins = self.center.contentsMargins()
-        nav_width = self.center.sizeHint().width() - margins.left() - margins.right()
+        nav_width = self._tabs.expanded_width()
+        self._tabs.set_compact(self.width() < nav_width + 2 * NAV_ROW_INSET)
         required = self._identity.sizeHint().width() + nav_width + self._actions.sizeHint().width() + 16
         wrapped = self.width() < required
         if wrapped == self._wrapped:
@@ -239,10 +241,10 @@ class CustomTitleBar(QWidget):
         self._wrapped = wrapped
         self._layout.removeWidget(self._navigation)
         if wrapped:
-            self.center.setContentsMargins(14, 0, 14, 0)
+            self._nav_layout.setContentsMargins(NAV_ROW_INSET, 0, NAV_ROW_INSET, 0)
             self._layout.addWidget(self._navigation, 1, 0, 1, 4, Qt.AlignLeft)
         else:
-            self.center.setContentsMargins(0, 0, 0, 0)
+            self._nav_layout.setContentsMargins(0, 0, 0, 0)
             self._layout.addWidget(self._navigation, 0, 1)
         self._divider.setVisible(not wrapped)
         self._layout.setRowMinimumHeight(1, NAV_ROW_H if wrapped else 0)

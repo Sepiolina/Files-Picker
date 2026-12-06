@@ -486,6 +486,9 @@ class NavTab(QPushButton):
         self.setCheckable(True)
         self.setCursor(Qt.PointingHandCursor)
         self.setFocusPolicy(Qt.TabFocus)
+        self.setAccessibleName(text)
+        self._title = text
+        self._compact = False
         self._icon_name = icon_name
         self._badge = ""
         self._badge_width = 0
@@ -498,9 +501,27 @@ class NavTab(QPushButton):
     def set_badge(self, n):
         self._badge = (str(n) if n < 1000 else "999+") if n else ""
         self._badge_width = max(18, QFontMetrics(self._badge_font()).horizontalAdvance(self._badge) + 10)
-        self.setStyleSheet(f"padding-right: {self._badge_width + 14}px;" if n else "")
+        self.setAccessibleDescription(f"{n:,}" if n else "")
+        self._update_badge_padding()
         self.updateGeometry()
         self.update()
+
+    def set_compact(self, compact):
+        if compact != self._compact:
+            self._compact = compact
+            self.setText("" if compact else self._title)
+            self._update_badge_padding()
+
+    def expanded_width(self):
+        width = self.sizeHint().width()
+        if self._compact:
+            width += self.fontMetrics().size(Qt.TextShowMnemonic, self._title).width()
+            if self._badge:
+                width += self._badge_width + 6  # badge padding in excess of the normal 8 px inset
+        return width
+
+    def _update_badge_padding(self):
+        self.setStyleSheet(f"padding-right: {self._badge_width + 14}px;" if self._badge and not self._compact else "")
 
     def _badge_font(self):
         font = QFont(self.font())
@@ -510,7 +531,7 @@ class NavTab(QPushButton):
 
     def paintEvent(self, e):
         super().paintEvent(e)
-        if not self._badge:
+        if self._compact or not self._badge:
             return
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
@@ -545,6 +566,13 @@ class NavTabs(QWidget):
 
     def setValue(self, v):
         self.tabs[v].setChecked(True)
+
+    def expanded_width(self):
+        return sum(tab.expanded_width() for tab in self.tabs.values()) + self.layout().spacing() * (len(self.tabs) - 1)
+
+    def set_compact(self, compact):
+        for tab in self.tabs.values():
+            tab.set_compact(compact)
 
 
 # --------------------------------------------------------------------------- #

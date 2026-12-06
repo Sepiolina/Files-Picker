@@ -108,7 +108,7 @@ class ComparePage(QWidget):
         self.result = None
         self._running_inputs = None
         self._compared_inputs = None
-        self._compact = None
+        self._layout_mode = None
         self._controls_wrapped = None
 
         # ---- controls --------------------------------------------------------
@@ -305,16 +305,18 @@ class ComparePage(QWidget):
 
     def _reflow(self):
         self._sync_setup()
-        compact = self.width() < 940
-        if compact != self._compact:
-            self._compact = compact
+        narrow = self.width() < 940
+        compact = narrow or self.height() < 660
+        layout_mode = (narrow, compact)
+        if layout_mode != self._layout_mode:
+            self._layout_mode = layout_mode
             margins = (16, 14, 16, 16) if compact else (28, 24, 28, 24)
             self.page_layout.setContentsMargins(*margins)
             self.subtitle.setVisible(not compact)
             header_padding = 6 if compact else 10
             self.result_header.lay.setContentsMargins(16, header_padding, 16, header_padding)
-            self.by_name.setText("Filename only" if compact else "Match by filename only")
-            self.skip_hidden.setText("Skip hidden" if compact else "Skip hidden && system files")
+            self.by_name.setText("Filename only" if narrow else "Match by filename only")
+            self.skip_hidden.setText("Skip hidden" if narrow else "Skip hidden && system files")
             padding = (13, 9, 13, 9) if compact else (17, 13, 17, 15)
             for tile in (*self.tiles.values(), self.sim_tile):
                 tile.layout().setContentsMargins(*padding)

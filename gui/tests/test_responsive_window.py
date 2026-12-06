@@ -10,6 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 try:
     from PySide6.QtCore import Qt
+    from PySide6.QtGui import QFont
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
     HAVE_QT = True
@@ -57,6 +58,41 @@ class ResponsiveWindowTests(unittest.TestCase):
     def settle(self):
         for _ in range(5):
             self.app.processEvents()
+
+    def test_large_navigation_labels_turn_into_named_icons_when_they_do_not_fit(self):
+        from picker_gui.main_window import MainWindow
+        from picker_gui.store import Store
+
+        with tempfile.TemporaryDirectory() as root:
+            window = MainWindow(Store(root))
+            try:
+                window.set_theme("light")
+                window.show()
+                self.settle()
+                font = QFont(window.nav.font())
+                font.setPixelSize(32)
+                for tab in window.nav.tabs.values():
+                    tab.setFont(font)
+                window.nav.tabs["snapshots"].set_badge(4199)
+                window.resize(720, 520)
+                self.settle()
+                for key, tab in window.nav.tabs.items():
+                    self.assertEqual(tab.text(), "")
+                    self.assertIn(tab.accessibleName(), tab.toolTip())
+                    self.assertTrue(tab.accessibleName())
+                    self.assertGreaterEqual(tab.width(), tab.minimumSizeHint().width())
+                    QTest.mouseClick(tab, Qt.LeftButton)
+                    self.assertIs(window.pages.currentWidget(), window.page_widgets[key])
+
+                window.resize(1440, 900)
+                self.settle()
+                for tab in window.nav.tabs.values():
+                    self.assertEqual(tab.text(), tab.accessibleName())
+            finally:
+                window.close()
+                window._save_timer.stop()
+                window.deleteLater()
+                self.settle()
 
 
 if __name__ == "__main__":
