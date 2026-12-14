@@ -21,6 +21,25 @@ func TestSplit(t *testing.T) {
 		{"1;A\n2;B", job.List{Separator: "semicolon", Column: "2", Trim: true}, []string{"A", "B"}},
 		{"a  b\tc", job.List{Separator: "whitespace"}, []string{"a", "b", "c"}},
 		{"a::b", job.List{Separator: "custom", Custom: "::"}, []string{"a", "b"}},
+		// Single-column quoted CSV (both via comma CSV reader and pasted in newline mode).
+		{"\uFEFF\"serial_no\"\r\n\"122412341\"\r\n\"123123J2@DD\"\r\n",
+			job.List{Separator: "comma", CSVQuotes: true, Header: true, Trim: true},
+			[]string{"122412341", "123123J2@DD"}},
+		{"\"serial_no\"\n\"122412341\"\n\"123123J2@DD\"\n",
+			job.List{Separator: "comma", CSVQuotes: true, Trim: true},
+			[]string{"serial_no", "122412341", "123123J2@DD"}},
+		{"\uFEFF\"serial_no\"\n \"122412341\" \n\"123123J2@DD\"\n\"a\"\"b\"\n\"\"\n",
+			job.List{Separator: "newline", CSVQuotes: true, Trim: true},
+			[]string{"serial_no", "122412341", "123123J2@DD", `a"b`}},
+		{"\"serial_no\"\n\"122412341\"\n\"123123J2@DD\"\n",
+			job.List{Separator: "newline", CSVQuotes: true, Header: true, Trim: true},
+			[]string{"122412341", "123123J2@DD"}},
+		{"\"keep_quotes\"",
+			job.List{Separator: "newline", CSVQuotes: false, Trim: true},
+			[]string{"\"keep_quotes\""}},
+		{"1, \"122412341\"\n2, \"123123J2@DD\"",
+			job.List{Separator: "comma", CSVQuotes: true, Column: "2", Trim: true},
+			[]string{"122412341", "123123J2@DD"}},
 	}
 	for _, c := range cases {
 		got, err := Split(c.text, c.list)

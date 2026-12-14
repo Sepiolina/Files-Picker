@@ -44,6 +44,7 @@ func Load(l job.List) ([]string, error) {
 
 // Split breaks raw text into entries using the list settings.
 func Split(text string, l job.List) ([]string, error) {
+	text = strings.TrimPrefix(text, "\uFEFF")
 	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r\n", "\n"), "\r", "\n")
 
 	rows, err := splitRows(text, l)
@@ -102,6 +103,9 @@ func splitRows(text string, l job.List) ([][]string, error) {
 	case "newline":
 		rows := make([][]string, len(lines))
 		for i, line := range lines {
+			if l.CSVQuotes {
+				line = unquoteCSVField(line)
+			}
 			rows[i] = []string{line}
 		}
 		return rows, nil
@@ -118,7 +122,7 @@ func splitRows(text string, l job.List) ([][]string, error) {
 		sep = strings.ReplaceAll(l.Custom, `\t`, "\t")
 	}
 	if sep == "" {
-		return splitRows(text, job.List{Separator: "newline"})
+		return splitRows(text, job.List{Separator: "newline", CSVQuotes: l.CSVQuotes, Trim: l.Trim})
 	}
 
 	// Single-character separator + quotes: use a real CSV reader.
@@ -127,6 +131,7 @@ func splitRows(text string, l job.List) ([][]string, error) {
 		r.Comma = []rune(sep)[0]
 		r.FieldsPerRecord = -1
 		r.LazyQuotes = true
+		r.TrimLeadingSpace = l.Trim
 		var rows [][]string
 		for {
 			rec, err := r.Read()
@@ -145,6 +150,31 @@ func splitRows(text string, l job.List) ([][]string, error) {
 		rows[i] = strings.Split(line, sep)
 	}
 	return rows, nil
+}
+
+// unquoteCSVField strips RFC 4180 surrounding double quotes from a single-value
+// line (e.g. `"122412341"` -> `122412341`, `"a""b"` -> `a"b`) while leaving
+// unquoted text or lines with unescaped inner quotes untouched.
+func unquoteCSVField(s string) string {
+	t := strings.TrimSpace(s)
+	if len(t) < 2 || t[0] != '"' || t[len(t)-1] != '"' {
+		return s
+	}
+	inner := t[1 : len(t)-1]
+	var sb strings.Builder
+	sb.Grow(len(inner))
+	for i := 0; i < len(inner); i++ {
+		if inner[i] == '"' {
+			if i+1 < len(inner) && inner[i+1] == '"' {
+				sb.WriteByte('"')
+				i++
+				continue
+			}
+			return s
+		}
+		sb.WriteByte(inner[i])
+	}
+	return sb.String()
 }
 
 // Build de-duplicates entries. With caseSensitive=false "ABC", "AbC" and "abc"

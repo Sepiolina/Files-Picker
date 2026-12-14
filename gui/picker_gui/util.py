@@ -77,11 +77,11 @@ def guess_separator(path, text):
         return "tab"
     if not lower.endswith(".csv"):
         return "newline"
-    first = text.splitlines()[0] if text else ""
+    first = next((line for line in text.splitlines() if line.strip()), "")
     counts = {"comma": first.count(","), "semicolon": first.count(";"),
               "tab": first.count("\t"), "pipe": first.count("|")}
     best = max(counts, key=counts.get)
-    return best if counts[best] else "newline"
+    return best if counts[best] else "comma"
 
 
 def scan_note(cloud=0, ignored=0):
