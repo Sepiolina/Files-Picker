@@ -46,16 +46,65 @@ DROP = re.compile("|".join([
     r"(^|/)plugins/platforminputcontexts/[^/]*virtualkeyboard",
     r"(^|/)plugins/platforms/(lib)?q(?:eglfs|linuxfb|minimalegl|vkkhrdisplay|vnc|direct2d)(?:[.\-_]|$)",
     r"(^|/)plugins/imageformats/(lib)?q(?:pdf|tga|tiff|wbmp|icns)(?:\.|$)",
+    # OpenSSL: the app makes no network calls and only hashes with md5/sha1/sha256,
+    # which Python's hashlib already serves via built-in _md5/_sha1/_sha256 modules.
+    r"(^|/)(libcrypto|libssl)[^/]*\.(dll|so(\.\d+)*|dylib)$",
+    r"(^|/)_(hashlib|ssl)\.(pyd|so)$",
 ]), re.IGNORECASE)
+
+_VCREDIST = {
+    "msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "msvcp140_codecvt_ids.dll",
+    "vcruntime140.dll", "vcruntime140_1.dll",
+}
 
 
 def keep(entry):
     return not DROP.search(entry[0].replace("\\", "/"))
 
 
+def dedupe_vcredist(binaries):
+    """Keep a single root-level copy of each VC++ runtime DLL instead of duplicates in PySide6/ and shiboken6/."""
+    if not WIN:
+        return binaries
+    # Prefer any copy already at the bundle root (e.g. Python's VCRUNTIME140*.dll).
+    root_dlls = {}
+    for dest, src, kind in binaries:
+        norm = dest.replace("\\", "/")
+        base = norm.lower()
+        if "/" not in norm and base in _VCREDIST:
+            root_dlls[base] = (dest, src, kind)
+    out = []
+    seen = set(root_dlls)
+    for dest, src, kind in binaries:
+        norm = dest.replace("\\", "/")
+        base = norm.rsplit("/", 1)[-1].lower()
+        if base in _VCREDIST:
+            if "/" not in norm:
+                out.append((dest, src, kind))
+            elif base not in seen:
+                seen.add(base)
+                # Hoist one copy (e.g. MSVCP140.dll) to bundle root so both PySide6 and shiboken6 share it.
+                out.append((norm.rsplit("/", 1)[-1], src, kind))
+            continue
+        out.append((dest, src, kind))
+    return out
+
+
 # Standard-library pieces the app never uses (kept small: anything imported lazily would only show up at run time).
-EXCLUDES = ["tkinter", "unittest", "pydoc", "doctest", "lib2to3", "distutils", "setuptools", "pkg_resources",
-            "test", "xmlrpc", "curses", "sqlite3"]
+EXCLUDES = [
+    "tkinter", "unittest", "pydoc", "doctest", "lib2to3", "distutils", "setuptools", "pkg_resources",
+    "test", "xmlrpc", "curses", "sqlite3",
+    # OpenSSL / networking / email (hashlib falls back to built-in _md5/_sha1/_sha256;
+    # keep urllib.parse + ipaddress because pathlib imports them at startup)
+    "_hashlib", "_ssl", "ssl", "email", "http", "urllib.request", "urllib.error", "urllib.response",
+    "urllib.robotparser", "ftplib", "smtplib", "imaplib", "poplib", "socketserver",
+    # Unused compression & archive formats (app/xlsxwriter only use zlib/gzip/zipfile)
+    "_lzma", "lzma", "_bz2", "bz2", "tarfile",
+    # Unused pure-Python fallback (xlsxwriter uses the C _decimal extension) & process pool (app uses threads)
+    "_pydecimal", "multiprocessing", "_multiprocessing", "concurrent.futures.process",
+    # Unused debugging / stats helpers (keep argparse: shibokensupport imports it)
+    "statistics", "pdb", "bdb", "difflib",
+]
 # Python bindings for the Qt modules above; the hook would otherwise bundle them with their libraries.
 EXCLUDES += [f"PySide6.Qt{m}" for m in
              ("Network", "Qml", "Quick", "QuickWidgets", "Pdf", "PdfWidgets", "OpenGL", "OpenGLWidgets", "Sql",
@@ -71,9 +120,9 @@ a = Analysis(
     noarchive=False,
 )
 removed = [e[0] for e in a.binaries + a.datas if not keep(e)]
-a.binaries = [e for e in a.binaries if keep(e)]
+a.binaries = dedupe_vcredist([e for e in a.binaries if keep(e)])
 a.datas = [e for e in a.datas if keep(e)]
-print(f"FilePicker.spec: left out {len(removed)} unused Qt files")
+print(f"FilePicker.spec: left out {len(removed)} unused files")
 
 pyz = PYZ(a.pure)
 
