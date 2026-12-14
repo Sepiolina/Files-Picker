@@ -49,7 +49,7 @@ Prebuilt programs are attached to each release on the repository's [Releases pag
 
 | Platform | File | How to start it |
 |---|---|---|
-| Windows 10 / 11 (x64) | `FilePicker-windows-x64.exe` | Double-click. See [Windows security warnings](#windows-security-warnings) if SmartScreen appears. |
+| Windows 10 / 11 (x64) | `FilePicker-windows-x64-Setup.exe` | Double-click to install (no admin required; installs per-user by default with instant start-up). See [Windows security warnings](#windows-security-warnings) if SmartScreen appears. |
 | macOS (Apple silicon) | `FilePicker-macos-arm64.zip` | Unzip, then right-click `FilePicker.app` → **Open** the first time (the app is not code-signed). Or run `xattr -dr com.apple.quarantine FilePicker.app`. |
 | Linux (x64) | `FilePicker-linux-x64.tar.gz` | `tar -xzf FilePicker-linux-x64.tar.gz && ./FilePicker`. On a minimal install you may need `sudo apt install libxcb-cursor0`. |
 | Command-line engine only | `picker-engine-<os>-<arch>` | The Go engine without the interface (see [Command-line interface](#command-line-interface)). |
@@ -287,9 +287,9 @@ The engine tests cover filename list parsing, every matching mode, overlapping-m
 
 A standalone build runs on another computer without Python, Go or any dependencies.
 
-**Windows:** double-click `package.cmd`, or run it from a terminal. It builds the engine, creates an isolated Python environment (`.venv-build`), installs PyInstaller, bundles the interface, Qt and engine, and verifies the result. The output is `dist\FilePicker.exe`. This needs Go 1.22+ and Python 3.10+ on your `PATH`; the first build downloads PySide6 and PyInstaller.
+**Windows:** double-click `package.cmd`, or run it from a terminal. It builds the engine, creates an isolated Python environment (`.venv-build`), installs PyInstaller, bundles the interface, Qt and engine as a fast-starting folder (`dist\FilePicker\`), verifies it with `--check`, and compresses it into an LZMA2 installer at `dist\FilePicker-Setup.exe` using Inno Setup 6. This needs Go 1.22+, Python 3.10+ on your `PATH`, and [Inno Setup 6](https://jrsoftware.org/isinfo.php) (`winget install --id JRSoftware.InnoSetup -e --scope user`); the first build downloads PySide6 and PyInstaller.
 
-By default you get a single file, which unpacks itself at start-up (a few seconds). For faster start-up use a folder build, `package.cmd -OneFolder`, which creates `dist\FilePicker\`; zip the whole folder to distribute it.
+Pass `-OneFolder` (`package.cmd -OneFolder`) to build `dist\FilePicker\` without running Inno Setup, or `-OneFile` for a legacy single-file `dist\FilePicker.exe` that unpacks itself on each launch.
 
 **Keeping it small.** Both scripts build from `gui/FilePicker.spec`, which leaves out the parts of Qt this app never uses (Qt Quick/Qml/Pdf/Network, the software OpenGL renderer, Qt's translations and unused plugins). If you add a feature that needs one of them, remove it from the `DROP` list in that file. The build ends with `--check`, which opens the real main window off-screen, so a missing piece fails the build instead of shipping.
 
@@ -315,7 +315,7 @@ Two GitHub Actions workflows live in `.github/workflows/`.
 **`build.yml` packages and releases.** It runs on every push to `main`, on version tags (`v*`), and manually from the **Actions** tab (*Build → Run workflow*).
 
 1. It calls `ci.yml` first (these appear as the `test / …` jobs of a Build run); nothing is packaged if a test fails.
-2. **Package** runs `package.ps1` / `package.sh` on Windows, macOS and Linux runners, producing `FilePicker-windows-x64.exe`, `FilePicker-macos-arm64.zip` and `FilePicker-linux-x64.tar.gz`. Those scripts run `--check` on the result and fail the job if the packaged app cannot run its engine.
+2. **Package** runs `package.ps1` / `package.sh` on Windows, macOS and Linux runners, producing `FilePicker-windows-x64-Setup.exe`, `FilePicker-macos-arm64.zip` and `FilePicker-linux-x64.tar.gz`. Those scripts run `--check` on the result and fail the job if the packaged app cannot run its engine.
 3. **Command-line engine** cross-compiles `picker` for Windows, macOS and Linux (x64 and arm64).
 4. **Release** (tags only) writes `SHA256SUMS.txt` and publishes a GitHub Release with generated notes.
 

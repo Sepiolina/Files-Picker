@@ -70,7 +70,7 @@ jobs:
         run: |
           mkdir -p artifacts
           case "${{ runner.os }}" in
-            Windows) cp dist/FilePicker.exe "artifacts/FilePicker-${{ matrix.name }}.exe" ;;
+            Windows) cp dist/FilePicker-Setup.exe "artifacts/FilePicker-${{ matrix.name }}-Setup.exe" ;;
             macOS)   ditto -c -k --sequesterRsrc --keepParent dist/FilePicker.app "artifacts/FilePicker-${{ matrix.name }}.zip" ;;
             Linux)   tar -czf "artifacts/FilePicker-${{ matrix.name }}.tar.gz" -C dist FilePicker ;;
           esac
